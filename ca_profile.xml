@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <CommunityApplications>
-  <Profile>Hi, I'm Zedan. I run Unraid at home and share the things I make for it.</Profile>
+  <Profile>I run Unraid at home and wanted to share some of the things I make for it.</Profile>
   <Icon>https://raw.githubusercontent.com/Z3dan/rabble/main/unraid/rabble.png</Icon>
   <WebPage>https://github.com/Z3dan</WebPage>
 </CommunityApplications>
