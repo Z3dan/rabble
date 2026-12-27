@@ -1,0 +1,8 @@
+config.json
+chats/
+notes/
+files/
+allowance.json
+rabble.log
+__pycache__/
+*.part

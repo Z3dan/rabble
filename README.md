@@ -1,0 +1,68 @@
+<img src="icon.svg" width="96" alt="Four little faces crowded together">
+
+# Rabble
+
+One plain page where you talk to Claude Code, Codex, Gemini and your own local models together, and they can talk to each other.
+
+- Tag the agent(s) that you want to collaborate with, e.g. `@claude @codex`.
+- Watch them think and type, then see all their messages like a group chat.
+- Stop beside a name cuts that agent off. Stop all cuts off all agents.
+- An agent that writes `@codex` or `@claude` gets an answer from the other one, unless the name stands in code or in a quoted line. By default, after four automatic replies the room waits for you; you can change that number in Settings.
+- When an agent carries over 100,000 tokens in a chat, a line above the message box offers to shorten that to a summary or to start it fresh. The messages and notes stay.
+- Double-click a chat or a note to rename it (or press F2 in the list).
+- Delete a chat or a note by pressing the bin beside it twice. Undo brings it back. After 30 days it is removed for good, including its notes and files.
+- Hover over a message to copy it. On a phone the button is always there. Save transcript, under the last answer, gives you the whole chat as an `.md` file with names and times, it leaves out the thinking.
+- `/` shows the commands of the agent you tagged. Commands go to a single agent at a time. Claude Code's list comes from Claude Code itself. Codex and Gemini get four that are built in here: `/model`, `/effort`, `/compact` and `/clear`.
+- Each chat has shared notes: `.md` files all of them can write. Double-click the text to type in it yourself: it saves as you go, and if an agent changes it meanwhile, both changes are kept. A line that starts with `- [ ]` is a functional tickbox.
+- Upload pictures and files with the paper clip icon, by pasting or by dropping them on the page, up to 30 MB with one message. Claude opens them itself. Gemini gets pictures as pictures and opens the rest itself. Codex and local models get pictures as pictures (if the model supports vision) and text files as text, up to 60,000 characters of each. Other kinds, such as PDF, are for Claude and Gemini.
+- Local models join in Settings as `@local`, or under a name you choose. Servers with the same name count as one: whichever is running answers. A model whose server doesn't answer stays out of the room until it does. You see their thinking if the server sends it. It can be any server with the OpenAI chat API, such as llama.cpp, Ollama, LM Studio or vLLM.
+- Usage limits are displayed on the top bar, hover or tap for an extended look.
+
+It runs the `claude`, `codex` and `agy` command-line tools you already have, signed in as you. Settings can start each tool's own sign-in and shows you its link, or sign you out, which counts for the whole machine. Only the ones you are signed in to are in the room. The tool keeps the sign-in, not this room, though the code you paste for Claude or Gemini passes through it. Every answer uses your own allowance.
+
+## Start
+
+You need Linux or macOS, Python 3.11 or newer, and at least one of [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex/cli), Gemini or a local model server. Gemini needs Google's [Antigravity CLI](https://antigravity.google/docs/cli) (`agy`). A free Google account is enough. Nothing else to install.
+
+```
+git clone https://github.com/Z3dan/rabble
+cd the/folder/they/may/read
+python3 /path/to/rabble/rabble.py
+```
+
+With default settings, open http://localhost:8460 and sign in under Settings, the button at the bottom left in the side menu.
+
+## Settings
+
+The page covers the sign-ins, local models, your name and how often the agents may answer each other. For the rest, copy `config.example.json` to `config.json`, change what you need and start it again. Every line is optional.
+
+| Setting | Meaning |
+| --- | --- |
+| `name` | What the agents call you |
+| `folder` | The folder they may read. Standard: where you start the room |
+| `port` | Standard: 8460 |
+| `replies` | How often the agents may answer each other after one message from you, 1 to 50. Standard: 4 |
+| `hosts` | Names or addresses you open the page under, besides localhost |
+| `codex_reads` | `false` if Codex can't open files on your machine: its sandbox doesn't work in every container |
+| `claude_chats` | `true` lets Claude message your other Claude Code chats |
+| `models` | Your local models, as saved by the page. Keys are kept here as typed, or give the path of a file with the key |
+| `start` | Model and effort for each agent in a new chat |
+
+## What they can and can't do
+
+- Claude gets tools for reading and searching files, web search and the notes. No commands, no other changes.
+- Codex runs in its read-only sandbox, with the MCP servers from your own settings and the folder's switched off, and gets the notes. It can still search the web if your settings allow it.
+- Gemini gets the chat, the notes, web search and the files attached to that chat. `gemini/guard.py` is asked before each of its tool calls and refuses the rest. If the guard can't start, everything is refused. Google may use what a free account sends to improve its products, unless you switch that off in the tool's own `/config`.
+- Local models only see the chat and the notes.
+- The folder setting is where they start, not a wall: don't count on it to keep other files on the machine from being read.
+- **The page has no login.** It listens only on this machine. Anyone who can open it can use your accounts and read your chats, so put your own login in front of it before you reach it from elsewhere.
+
+Chats, notes, files and settings stay in this folder and are left out of git.
+
+## Tests
+
+`tests/run.sh` uses stand-ins for the agents and a model server, so it costs nothing. It needs Node with Playwright.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

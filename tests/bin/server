@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Stand-in for a local model server: python3 server PORT. Wants the key 'secret'."""
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def go(self, code, body, kind="application/json"):
+        self.send_response(code); self.send_header("Content-Type", kind); self.end_headers(); self.wfile.write(body.encode())
+    def ok(self):
+        if self.headers.get("Authorization") == "Bearer secret": return True
+        self.go(401, '{"error": {"message": "wrong key"}}')
+    def do_GET(self):
+        if self.ok(): self.go(200, json.dumps({"data": [{"id": "small"}, {"id": "big", "status": {"value": "loaded"}, "context_length": 8000}]}))
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not self.ok(): return
+        last, out = d["messages"][-1], []
+        if isinstance(last["content"], list):
+            if "BLIND" in str(last): return self.go(500, '{"error": {"message": "image input is not supported"}}')
+            last["content"] = f"SAW {[x['image_url']['url'][:22] for x in last['content'][1:]]}"
+        if "PLAIN" in str(d["messages"]) and d.get("tools"): return self.go(400, '{"error": {"message": "small does not support tools"}}')
+        if last["role"] == "tool": out = [{"content": "Tool said: " + last["content"]}]
+        elif "NOTE" in last["content"].split("Sam:")[-1]: out = [{"tool_calls": [{"index": 0, "id": "x", "function": {"name": "write_note", "arguments": '{"name": "own.md",'}}]}, {"tool_calls": [{"index": 0, "function": {"arguments": '"text": "hi"}'}}]}]
+        elif "TAGS" in last["content"].split("Sam:")[-1].split("Alex:")[-1]: out = [{"content": x} for x in ("<th", "ink>Mull it", " over</thi", "nk>\n\nTagged ", "answer")]
+        elif "HALF" in last["content"].split("Alex:")[-1]: out = [{"content": x} for x in ("Mull more", "\n</think>\n\n", "Half answer")]
+        elif "SAW" in last["content"] or "BLIND" in last["content"]: out = [{"content": last["content"]}]
+        else: out = [{"reasoning_content": "Hmm. "}, {"content": f"I am {d['model']}, "}, {"content": f"{len(d['messages'])} parts. @claude over to you"}]
+        self.send_response(200); self.end_headers()
+        for x in out: self.wfile.write(f"data: {json.dumps({'choices': [{'delta': x}]})}\n\n".encode()); self.wfile.flush(); time.sleep(.6 if "SLOW" in last["content"] else .05)
+        self.wfile.write(b'data: {"choices": [], "usage": {"prompt_tokens": 1500}}\n\ndata: [DONE]\n\n')
+    def log_message(self, *a): pass
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

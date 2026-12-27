@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+import sys,json,time,os
+if sys.argv[1:3]==['login','status']: print('Logged in using ChatGPT',file=sys.stderr); sys.exit()
+if sys.argv[1]=='login': print('1. Open\n   \x1b[94mhttps://example.com/device\x1b[0m\n2. Code\n   \x1b[94mABCD-12345\x1b[0m',flush=True); time.sleep(30); sys.exit(1)
+o=lambda e:print(json.dumps(e),flush=True)
+for l in sys.stdin:
+    d=json.loads(l)
+    if d.get("id")==1: o({"id":1,"result":{}})
+    if d.get("method")=="config/read": o({"id":2,"result":{"config":{"mcp_servers":{"my server.x":{"enabled":True}}}}}); continue
+    if d.get("method") in ("thread/start","thread/resume"): open(os.path.expanduser("~/codex-args"),"w").write("\n".join(sys.argv))
+    if d.get("method")=="account/read": o({"id":2,"result":{"account":{"type":"chatgpt","planType":"plus"}}}); continue
+    if d.get("method")=="model/list": o({"id":2,"result":{"data":[{"id":"gpt-6.3-astra","displayName":"GPT-6.3-Astra","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"ultra"}]},{"id":"gpt-6.2-sol","isDefault":True,"defaultReasoningEffort":"medium","displayName":"GPT-6.2-Sol","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}]}}); continue
+    if d.get("method")=="thread/compact/start": o({"id":3,"result":{}}); o({"method":"turn/completed","params":{"turn":{}}}); continue
+    if d.get("id")==2: o({"id":2,"result":{"thread":{"id":"g1"}}})
+    if d.get("method") in ("thread/start","thread/resume","turn/start"): open(os.path.expanduser("~/codex-ran"),"a").write(f"{os.getpid()} {d['method']}\n")
+    if d.get("id")==3:
+        o({"method":"item/started","params":{"item":{"type":"reasoning"}}}); o({"method":"item/reasoning/summaryTextDelta","params":{"delta":"Weighing it up"}}); time.sleep(.5)
+        o({"method":"item/started","params":{"item":{"type":"agentMessage"}}})
+        t="stub gpt: fine. @Claude and you?"
+        if "FILES?" in l: t="GOT "+json.dumps(d["params"]["input"]).replace("@","")
+        for i in range(0,len(t),5 if len(t)<99 else 999): o({"method":"item/agentMessage/delta","params":{"delta":t[i:i+(5 if len(t)<99 else 999)]}}); time.sleep(.05)
+        o({"method":"item/completed","params":{"item":{"type":"agentMessage","text":t}}}); o({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":15000}}}}); o({"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":87,"windowDurationMins":300,"resetsAt":time.time()+4},"secondary":{"usedPercent":91,"windowDurationMins":10080,"resetsAt":time.time()+4e5}}}}); o({"method":"turn/completed","params":{"turn":{}}})

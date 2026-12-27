@@ -1,0 +1,5 @@
+{
+  "room": {
+    "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ../guard.py || echo '{\"decision\": \"deny\", \"reason\": \"Not available: the guard of this room did not start.\"}'", "timeout": 600}]}]
+  }
+}

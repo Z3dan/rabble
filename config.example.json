@@ -1,0 +1,11 @@
+{
+  "name": "Sam",
+  "folder": "/home/sam/projects",
+  "port": 8460,
+  "replies": 4,
+  "hosts": [],
+  "codex_reads": true,
+  "claude_chats": false,
+  "models": [{"name": "Qwen", "url": "http://localhost:8080/v1", "key": "", "model": ""}],
+  "start": {"Codex": {"effort": "medium"}}
+}
