@@ -2,7 +2,7 @@
 
 # Rabble
 
-One plain page where you talk to Claude Code, Codex, Gemini and your own local models together, and they can talk to each other.
+One page that acts as a group chat for all your agents. It supports Claude Code, Codex, Gemini and local models, and they can talk to each other.
 
 - Tag the agent(s) that you want to collaborate with, e.g. `@claude @codex`.
 - Watch them think and type, then see all their messages like a group chat.
