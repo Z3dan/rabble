@@ -1,0 +1,8 @@
+*
+!*.py
+!*.html
+!icon.svg
+!LICENSE
+!gemini
+!docker
+**/__pycache__

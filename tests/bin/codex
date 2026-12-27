@@ -16,7 +16,7 @@ for l in sys.stdin:
     if d.get("id")==3:
         o({"method":"item/started","params":{"item":{"type":"reasoning"}}}); o({"method":"item/reasoning/summaryTextDelta","params":{"delta":"Weighing it up"}}); time.sleep(.5)
         o({"method":"item/started","params":{"item":{"type":"agentMessage"}}})
-        t="stub gpt: fine. @Claude and you?"
+        t="fine." if "QUIET" in l else "stub gpt: fine. @Claude and you?"
         if "FILES?" in l: t="GOT "+json.dumps(d["params"]["input"]).replace("@","")
         for i in range(0,len(t),5 if len(t)<99 else 999): o({"method":"item/agentMessage/delta","params":{"delta":t[i:i+(5 if len(t)<99 else 999)]}}); time.sleep(.05)
         o({"method":"item/completed","params":{"item":{"type":"agentMessage","text":t}}}); o({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":15000}}}}); o({"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":87,"windowDurationMins":300,"resetsAt":time.time()+4},"secondary":{"usedPercent":91,"windowDurationMins":10080,"resetsAt":time.time()+4e5}}}}); o({"method":"turn/completed","params":{"turn":{}}})

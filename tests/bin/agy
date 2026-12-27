@@ -15,9 +15,10 @@ if sys.argv[1:2] == ["acp"]:
     o = lambda **e: print(json.dumps({"jsonrpc": "2.0", **e}), flush=True)
     up = lambda kind, **u: o(method="session/update", params={"sessionId": "s1", "update": {"sessionUpdate": kind, **u}})
     say = lambda t: up("agent_message_chunk", content={"type": "text", "text": t})
-    conf, how = {}, ""
+    conf, how, n = {}, "", 0
     for l in sys.stdin:
         d = json.loads(l); m, p = d.get("method"), d.get("params") or {}
+        if m in ("session/new", "session/resume", "session/prompt", "session/set_config_option"): open(os.path.expanduser("~/agy-ran"), "a").write(f"{os.getpid()} {m}\n")
         if m == "initialize": o(id=d["id"], result={})
         elif m in ("session/new", "session/resume"):
             if not os.path.exists(IN): o(id=d["id"], error={"code": -32000, "message": "Authentication required"}); continue
@@ -25,6 +26,8 @@ if sys.argv[1:2] == ["acp"]:
         elif m == "session/set_config_option": conf[p["configId"]] = p["value"]; o(id=d["id"], result={})
         elif m == "session/prompt":
             t = p["prompt"][0]["text"]; last = d["id"]
+            n += 1
+            if n > 1 and os.path.exists(os.path.expanduser("~/die")): os.remove(os.path.expanduser("~/die")); sys.exit()
             if t == "/compact": say("RAN /compact"); o(id=last, result={"stopReason": "end_turn"}); continue
             up("agent_thought_chunk", content={"type": "text", "text": "Hmm "}); up("agent_thought_chunk", content={"type": "text", "text": "yes"})
             if "TOOLS" in t:
@@ -33,5 +36,6 @@ if sys.argv[1:2] == ["acp"]:
                     how += " " + json.loads(sys.stdin.readline())["result"]["outcome"]["optionId"]
             if "PEEK" in t: up("tool_call", toolCallId="p", name="read_file", args={"Path": "/etc/hostname"}, title="p"); up("tool_call", toolCallId="q", name="read_file", args={"Path": dirs[0] + "/b.txt"}, title="q")
             if "SLOW" in t: say("Slowly"); time.sleep(20)
+            if os.path.exists(os.path.expanduser("~/slow")): time.sleep(20)
             say(f"[b.txt](file:///x/b.txt) {how} {json.dumps(conf, sort_keys=True)} dirs {len(dirs)} in {os.path.basename(cwd)} parts {[x['type'] for x in p['prompt']]}")
             up("usage_update", used=17000, size=1000000); o(id=last, result={"stopReason": "end_turn"})

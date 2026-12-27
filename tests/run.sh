@@ -4,9 +4,9 @@
 cd "$(dirname "$0")" || exit 1
 
 one() {
-  dir=$(mktemp -d); cp -r ../*.py ../index.html ../icon.svg ../gemini "$dir"; mkdir -p "$dir/chats" "$dir/home/.local/bin"; cp bin/* "$dir/home/.local/bin"
+  dir=$(mktemp -d); cp -r ../*.py ../*.html ../icon.svg ../gemini "$dir"; mkdir -p "$dir/chats" "$dir/home/.local/bin"; cp bin/* "$dir/home/.local/bin"
   [ "$1" = settings ] || touch "$dir/home/in"
-  case $1 in settings|gemini) ;; *) rm "$dir/home/.local/bin/agy";; esac
+  case $1 in settings|gemini|open) ;; *) rm "$dir/home/.local/bin/agy";; esac
   sed -i 's/^LOOK = [0-9]*/LOOK = 1/' "$dir/rabble.py"
   [ "$1" = keep ] && sed -i 's/^IDLE = [0-9]*/IDLE = 4/' "$dir/rabble.py"
   echo "{\"name\": \"Sam\", \"port\": $2}" > "$dir/config.json"
@@ -14,11 +14,14 @@ one() {
   (cd "$dir" && PATH="$(dirname "$(command -v python3)"):/usr/bin:/bin" HOME="$dir/home" CODEX_HOME= exec python3 rabble.py >/dev/null) & server=$!
   for i in $(seq 40); do sleep .25; curl -sf -o /dev/null "http://localhost:$2/" && break; done
   if PORT=$2 ROOM="$dir" node "$1.js" > "$dir/out" 2>&1; then echo "$1: ok"; result=0; else echo "$1: FAILED"; grep -v '^ok' "$dir/out"; result=1; fi
-  kill $server; wait $server 2>/dev/null; rm -r "$dir"
+  kill $server; wait $server 2>/dev/null
+  # nothing the server started may outlive it
+  sleep 1; if pgrep -f "$dir/home/.local/bin/" >/dev/null; then echo "$1: LEFT RUNNING"; pgrep -af "$dir/home/.local/bin/"; result=1; fi
+  rm -r "$dir"
   return $result
 }
 
 port=${PORT:-8470} jobs='' failed=0
-for t in ${*:-chats list commands buttons names notes rename edit settings files delete heavy gemini keep transcript faults}; do port=$((port + 1)); one "$t" $port & jobs="$jobs $!"; done
+for t in ${*:-chats list commands buttons names notes rename edit settings files delete heavy gemini keep open transcript faults login}; do port=$((port + 1)); one "$t" $port & jobs="$jobs $!"; done
 for j in $jobs; do wait "$j" || failed=1; done
 exit $failed

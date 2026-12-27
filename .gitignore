@@ -3,6 +3,7 @@ chats/
 notes/
 files/
 allowance.json
+login.salt
 rabble.log
 __pycache__/
 *.part

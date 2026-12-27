@@ -3,8 +3,8 @@ const put=async t=>{const n=await p.locator('#done article').count();await p.fil
 await p.goto('http://localhost:'+process.env.PORT+'/');await p.waitForSelector('#to .Codex');ok('not here before the sign-in',await p.locator('#to .Gemini').count()==0);fs.writeFileSync(R+'/home/google','');await p.evaluate(()=>fetch('signin'));await p.waitForSelector('#to .Gemini');fs.rmSync(R+'/home/google');await p.waitForFunction(()=>/Helium.*high/.test(document.querySelector('.use.Gemini .model').textContent));ok('model and level',true);
 ok('says to sign in',/not signed in\. Open Settings/.test(await put('@gemini hello')));fs.writeFileSync(R+'/home/google','');
 let t=await put('@gemini hello');ok('answers',/session\/new \{\} dirs 0 in gemini parts \['text'\]/.test(t),t);ok('no dead file links',/b\.txt session/.test(t)&&!/file:/.test(t),t);ok('thought in one line',/Hmm yes/.test(t));
-t=await put('@gemini again');ok('goes on in its session',/session\/resume/.test(t)&&/"thought_level": "high"/.test(t),t);
-t=await put('@gemini TOOLS');ok('notes allowed, commands refused',/session\/resume yes no/.test(t),t);ok('steps shown',/Wrote g\.md/.test(t)&&/Tried to run id/.test(t));
+t=await put('@gemini again');ok('goes on in the same process, nothing set again',/session\/new \{\} dirs 0/.test(t),t);
+t=await put('@gemini TOOLS');ok('notes allowed, commands refused',/session\/new yes no/.test(t),t);ok('steps shown',/Wrote g\.md/.test(t)&&/Tried to run id/.test(t));
 ok('/model',/Model for this chat: Hydrogen/.test(await put('@gemini /model hydrogen')));ok('/effort',/Effort for this chat: low/.test(await put('@gemini /effort low')));
 await p.setInputFiles('#pick',[{name:'a.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64')},{name:'b.txt',mimeType:'text/plain',buffer:Buffer.from('x')}]);await p.waitForSelector('#add .file >> nth=1');
 t=await put('@gemini look');ok('settings, picture and folder reach it',/"model": "gemini-4-hydrogen", "thought_level": "low"/.test(t)&&/dirs 1/.test(t)&&/\['text', 'image'\]/.test(t),t);

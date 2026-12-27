@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One page where you talk to Claude Code, Codex and your own local models together. It runs the command-line tools, signed in as you.
-Listens only on this machine and has no login of its own: see README.md before you make it reachable from elsewhere."""
-import base64, binascii, itertools, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, tomllib
+Listens only on this machine unless you start it with a password: see README.md."""
+import argparse, base64, binascii, getpass, hashlib, hmac, itertools, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, tomllib
 from collections import defaultdict
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -12,17 +12,26 @@ from urllib.parse import parse_qsl, quote, urlparse
 import local, notes
 
 HERE = Path(__file__).resolve().parent
+ARGS = argparse.ArgumentParser(description="One page to talk to Claude Code, Codex, Gemini and local models together.")
+ARGS.add_argument("--data", type=Path, default=HERE, help="folder for chats, notes, files and config.json, instead of this app's own")
+ARGS.add_argument("--password", action="store_true", help="ask for a password at the start, and on the page before it shows anything")
+ARGS.add_argument("--listen", default="127.0.0.1", help="address to listen on, 0.0.0.0 for the whole network. Needs --password")
+ARGS = ARGS.parse_args()
+if ARGS.listen not in ("127.0.0.1", "::1", "localhost") and not ARGS.password:
+    sys.exit("Anyone on your network could use your accounts: --listen needs --password.")
+DATA = ARGS.data.resolve()
+DATA.mkdir(parents=True, exist_ok=True)
 CONFIG = {"name": "the user",       # what the agents call you
           "folder": str(Path.cwd()),  # what they may read
           "port": 8460,
           "replies": 4,             # how often the agents may answer each other after one message from you
           "hosts": [],              # names this page is opened under, besides localhost
-          "codex_reads": True,      # false: Codex can't open files here (its sandbox doesn't work in every container)
+          "codex_reads": None,      # whether Codex can open files here. None: find out, its sandbox doesn't work in every container
           "claude_chats": False,    # true: Claude may message your other Claude Code chats
           "models": [],             # local models: {"name": "Qwen", "url": "http://localhost:8080/v1", "key": "", "model": ""}
           "start": {}}              # model and effort a new chat starts with, e.g. {"Codex": {"model": "...", "effort": "medium"}}
-if (HERE / "config.json").exists():
-    CONFIG.update(json.loads((HERE / "config.json").read_text()))
+if (DATA / "config.json").exists():
+    CONFIG.update(json.loads((DATA / "config.json").read_text()))
 CONFIG["models"] = [{"name": "Local", "key": "", "model": "", **m} for m in CONFIG["models"]]  # typed by hand, some may be left out
 
 
@@ -52,8 +61,11 @@ CONFIG["colours"] = colour_in(CONFIG["models"], CONFIG.get("colours", {}))
 FOLDER = str(Path(CONFIG["folder"]).expanduser().resolve())
 if not Path(FOLDER).is_dir():
     sys.exit(f"The folder in config.json doesn't exist: {FOLDER}")
-CHATS, NOTES, FILES, USED = HERE / "chats", HERE / "notes", HERE / "files", HERE / "allowance.json"
+CHATS, NOTES, FILES, USED = DATA / "chats", DATA / "notes", DATA / "files", DATA / "allowance.json"
 GONE = CHATS / "deleted"
+GEMINI = DATA / "gemini"  # where Gemini works. guard.py finds this room's files beside it
+if DATA != HERE:
+    shutil.copytree(HERE / "gemini", GEMINI, dirs_exist_ok=True)
 HIGH = 100_000  # tokens an agent carries in a chat before the page suggests shortening
 DAYS = 30  # how long a deleted chat or note is kept
 UPLOAD = 30_000_000  # bytes of files with one message
@@ -68,7 +80,7 @@ BRIEF = ("You are {me} in a chat room with {name} and {others}. Lines below star
          "The room lets through {replies} such repl{ies} in a row, then it waits for {name}.")
 REMIND = "(Room rule: another agent ({others}) only answers you if you write @ and the name. Write it when you ask or answer one and want a reply, else leave it out. Shared notes: the room_notes tools.)"
 LOOK = 15  # seconds between two looks at which model servers run
-IDLE = 1800  # seconds Codex stays running after an answer
+IDLE = 1800  # seconds an agent stays running after the last message in its chat
 BUILT_IN = ("Claude", "Codex", "Gemini")
 SIGN_INS = {"Claude": (["claude", "auth", "login"], ["claude", "auth", "status"], ["claude", "auth", "logout"]),
             "Codex": (["codex", "login", "--device-auth"], ["codex", "login", "status"], ["codex", "logout"]),
@@ -110,6 +122,7 @@ class Chat:
     def say(self, who, text, kind="message", **more):
         self.room["messages"].append({"who": who, "text": text, "kind": kind, "at": time.time(), **more})
         self.save()
+        touch(self.id)
 
     def busy(self):
         return any(l["state"] != "idle" for l in list(self.live.values()))
@@ -275,8 +288,8 @@ def keep_looking():
         time.sleep(LOOK)
         look_at_all()
         with lock:
-            if kept and time.time() - kept["at"] > IDLE:
-                let_go()
+            for k in [k for k, v in kept.items() if time.time() - v["at"] > IDLE]:
+                end(kept.pop(k)["p"])
 
 
 def ask_engines():
@@ -350,7 +363,7 @@ def ask_usual(model):
 
 
 def choose(c, a, name, arg):
-    """/model and /effort: kept per chat, because each answer starts the engine anew."""
+    """/model and /effort: kept per chat. A running engine that can't change them is started anew with the next message."""
     now, want = model_of(c, a), arg.lower()
     if name == "model":
         found = [m for m in offers[a]["models"] if want in (m["id"].lower(), m["name"].lower())] or \
@@ -404,7 +417,7 @@ OTHERS = (" You can message {name}'s other Claude chats: ListAgents shows them, 
 
 
 def brief(me):
-    blind = [*(["Codex"] if not CONFIG["codex_reads"] else []), *(b for b in agents() if b == "Gemini" or b not in BUILT_IN)]
+    blind = [*(["Codex"] if not codex_reads() else []), *(b for b in agents() if b == "Gemini" or b not in BUILT_IN)]
     unseen = [b for b in blind if b != me and b in agents()]
     return (BRIEF.format(me=me, name=CONFIG["name"], replies=CONFIG["replies"], ies="y" if CONFIG["replies"] == 1 else "ies", others=", ".join(others(me)) or "no other agent yet", first=(others(me) or ["name"])[0], can=", search the web and open the files attached here" if me == "Gemini" else "" if me in blind else f" and read files in {FOLDER}",
                          note=f", but {' and '.join(unseen)} can't open files, so quote what matters" if unseen else "")
@@ -466,7 +479,7 @@ def told(c, a, m, limit=INLINE):
     parts = [m["text"]]
     for f in m.get("files", []):
         path = FILES / c.id / f["name"]
-        if a == "Claude" or not f["type"] and (a == "Gemini" or a == "Codex" and CONFIG["codex_reads"]):
+        if a == "Claude" or not f["type"] and (a == "Gemini" or a == "Codex" and codex_reads()):
             parts.append(f"[Attached file, open it to see it: {path}]")
         elif f["type"]:
             parts.append(f"[Attached picture: {f['name']}]")
@@ -487,17 +500,22 @@ def pictures(c, m):
 
 
 def claude(c, prompt, session, out):
-    cmd = ["claude", "-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--strict-mcp-config",
-           "--tools", "Read,Grep,Glob,WebSearch" + (",ListAgents,SendMessage" if CONFIG["claude_chats"] else ""), "--settings", '{"showThinkingSummaries":true}', "--allowedTools", "mcp__room_notes,WebSearch",
+    cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--strict-mcp-config",
+           "--tools", "Read,Grep,Glob,WebSearch" + (",ListAgents,SendMessage" if CONFIG["claude_chats"] else ""), "--settings", '{"showThinkingSummaries":true,"crossSessionInbound":"refuse"}', "--allowedTools", "mcp__room_notes,WebSearch",
            "--mcp-config", json.dumps({"mcpServers": {"room_notes": notes_tool(c)}}),
            *(["--add-dir", str(FILES / c.id)] if (FILES / c.id).is_dir() else []), "--append-system-prompt", brief("Claude")]
     model, effort = (setting(c, "Claude", x) for x in ("model", "effort"))
     cmd += (["--model", model] if model != "default" else []) + (["--effort", effort] if effort else [])
-    err = tempfile.TemporaryFile("w+")
-    p = start(c, "Claude", cmd + (["--resume", session] if session else []), err=err)
-    p.stdin.write(prompt)
-    p.stdin.close()
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    key = [cmd, changed(home / "settings.json", home / ".credentials.json")]
+    had = take(c, "Claude", key, session)
+    err = had["err"] if had else tempfile.TemporaryFile("w+")
+    p = start(c, "Claude", cmd + (["--resume", session] if session else []), had=had and had["p"], err=err)
+    # other chats' messages are refused (crossSessionInbound): one would start an answer nobody reads
+    put(p, json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}))
+    heard = False
     for e in events(p):
+        heard = True
         out["session"] = e.get("session_id") or out.get("session")
         if e["type"] == "stream_event":
             ev = e["event"]
@@ -534,27 +552,80 @@ def claude(c, prompt, session, out):
                 allowance("Claude", five, week)
         elif e["type"] == "result":
             out["error" if e.get("is_error") else "answer"] = e.get("result") or (" ".join(e.get("errors") or ["No answer came back."]) if e.get("is_error") else "")
-    if p.wait() and "error" not in out:
-        err.seek(0)
-        out["error"] = (err.read().strip().splitlines() or ["Cause unknown."])[-1][:300]
+            break
+    else:
+        if had and not heard and not c.live["Claude"]["stopped"]:  # the waiting one was gone and never got the message
+            end(p)
+            return claude(c, prompt, session, out)
+        if p.wait() and "error" not in out:
+            err.seek(0)
+            out["error"] = (err.read().strip().splitlines() or ["Cause unknown."])[-1][:300]
+    if prompt.startswith("/clear"):
+        end(p)
+    else:
+        keep_on(c, "Claude", p, key, out, err=err)
 
 
-# Codex takes seconds to start, so it stays running after an answer. Only for the chat you last wrote in, so there is never more than one waiting.
-kept = {}  # {"p": process, "key": what it was started with, "thread": its session, "chat": id, "at": since when}
-latest = None  # the chat you last wrote in
+# An agent's CLI takes seconds to start, so it stays running after an answer: one for each chat and agent.
+kept = {}  # {(chat id, agent): {"p": process, "key": what it was started with, "session": its session, "at": the chat's last message, and what else its agent needs}}
 
 
-def let_go(unless=None):
-    """Close the waiting Codex, except in this chat. Its session is saved, the next message goes on in it."""
+def let_go(agent=None, chat=None):
+    """Close waiting processes: of one agent, of one chat, both or all. The sessions are saved, the next message goes on in them."""
     with lock:
-        if kept and kept["chat"] != unless:
-            end(kept["p"])
-            kept.clear()
+        for k in [k for k in kept if chat in (None, k[0]) and agent in (None, k[1])]:
+            end(kept.pop(k)["p"])
 
 
-def codex_files():
-    """When its settings and sign-in last changed: a running Codex wouldn't notice."""
-    return [f.stat().st_mtime if f.exists() else 0 for f in (CODEX_HOME / "config.toml", CODEX_HOME / "auth.json")]
+def touch(chat):
+    """Something was written in this chat: whatever waits for it gets its full time again."""
+    with lock:
+        for k, v in kept.items():
+            if k[0] == chat:
+                v["at"] = time.time()
+
+
+def take(c, a, key, session):
+    """The process waiting here, if it can go on. None: a new one is needed."""
+    with lock:
+        had = kept.get((c.id, a))
+        if had and had["key"] == key and had["session"] == session and had["p"].poll() is None:
+            return kept.pop((c.id, a))  # in use
+        let_go(a, c.id)
+
+
+def keep_on(c, a, p, key, out, **more):
+    """After an answer: the process waits for the next one, unless something went wrong."""
+    with lock:
+        l = c.live[a]
+        if "error" in out or l["stopped"]:
+            end(p)
+        else:
+            kept[c.id, a] = {"p": p, "key": key, "session": out.get("session"), "at": time.time(), **more}
+            l["proc"] = None  # Stop has nothing to cut off any more
+
+
+def put(p, line):
+    """One line to an agent's process. One that is gone shows as the end of what it says, so no error here."""
+    try:
+        p.stdin.write(line + "\n")
+        p.stdin.flush()
+    except OSError:
+        pass
+
+
+def changed(*files):
+    """When these last changed: a running process wouldn't notice."""
+    return [f.stat().st_mtime if f.exists() else 0 for f in files]
+
+
+def codex_reads():
+    if CONFIG["codex_reads"] is None:
+        try:
+            CONFIG["codex_reads"] = tool_run(["codex", "sandbox", "--", "true"], 10).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False  # not installed yet, or stuck: ask again next time
+    return CONFIG["codex_reads"]
 
 
 def gpt(c, prompt, session, out, seen=()):
@@ -565,18 +636,12 @@ def gpt(c, prompt, session, out, seen=()):
     for k, v in {**notes_tool(c), "enabled": True}.items():
         cmd += ["-c", f"mcp_servers.room_notes.{k}={json.dumps(v)}"]
     model, effort = (setting(c, "Codex", x) for x in ("model", "effort"))
-    key = [c.id, cmd, brief("Codex"), model, effort, codex_files()]
-    with lock:
-        had = dict(kept) if kept and kept["key"] == key and kept["p"].poll() is None else None
-        if had:
-            kept.clear()  # in use
-        else:
-            let_go(None if latest == c.id else latest)
+    key = [cmd, brief("Codex"), model, effort, changed(CODEX_HOME / "config.toml", CODEX_HOME / "auth.json")]
+    had = take(c, "Codex", key, session)
     p = start(c, "Codex", cmd, had=had and had["p"])
 
     def ask(n, method, **params):
-        p.stdin.write(json.dumps({"id": n, "method": method, "params": params}) + "\n")
-        p.stdin.flush()
+        put(p, json.dumps({"id": n, "method": method, "params": params}))
 
     def open_thread():
         ask(2, "thread/resume", threadId=session, excludeTurns=True, **how) if session else ask(2, "thread/start", **how)
@@ -588,14 +653,14 @@ def gpt(c, prompt, session, out, seen=()):
             return ask(3, "thread/compact/start", threadId=thread)
         ask(3, "turn/start", threadId=thread, input=[{"type": "text", "text": prompt}, *({"type": "localImage", "path": str(f)} for f, _ in seen if f.is_file())], summary="auto", **pick, **({"effort": effort} if effort else {}))
     pick = {"model": model} if model != "default" else {}
-    how = dict(cwd=FOLDER, sandbox="read-only", approvalPolicy="never", developerInstructions=key[2], **pick)
+    how = dict(cwd=FOLDER, sandbox="read-only", approvalPolicy="never", developerInstructions=key[1], **pick)
     if not had:
         ask(1, "initialize", clientInfo={"name": "rabble", "version": "1"})
-    elif session and session == had["thread"]:
-        go(session)
     else:
-        open_thread()
+        go(session)
+    heard = False
     for e in events(p):
+        heard = True
         m, d = e.get("method"), e.get("params") or {}
         if "error" in e:
             out["error"] = e["error"].get("message", "Cause unknown.")
@@ -640,35 +705,49 @@ def gpt(c, prompt, session, out, seen=()):
                 out["error"] = d["turn"]["error"].get("message", "Cause unknown.")
             break
     else:
-        out.setdefault("error", "Codex ended early.")
-    with lock:
-        l = c.live["Codex"]
-        if "error" in out or l["stopped"] or latest != c.id:
+        if had and not heard and not c.live["Codex"]["stopped"]:
             end(p)
-        else:
-            let_go()
-            kept.update(p=p, key=key, thread=out["session"], chat=c.id, at=time.time())
-            l["proc"] = None  # Stop has nothing to cut off any more
+            return gpt(c, prompt, session, out, seen)
+        out.setdefault("error", "Codex ended early.")
+    keep_on(c, "Codex", p, key, out)
 
 
 def gemini(c, prompt, session, out, seen=()):
-    """Gemini through its Agent Client Protocol. It works in the folder gemini/, where a hook asks guard.py before each tool call."""
-    p = start(c, "Gemini", ["agy", "acp", "--disable-telemetry"], HERE / "gemini")
+    """Gemini through its Agent Client Protocol. It works in the folder GEMINI, where a hook asks guard.py before each tool call."""
+    tool, own_files, known = notes_tool(c), FILES / c.id, set()
+    key = [tool, brief("Gemini"), own_files.is_dir(), changed(Path.home() / ".gemini/antigravity-cli/antigravity-oauth-token-unified")]
+    had = take(c, "Gemini", key, session)
+    p = start(c, "Gemini", ["agy", "acp", "--disable-telemetry"], GEMINI, had and had["p"])
 
     def tell(**what):
-        p.stdin.write(json.dumps({"jsonrpc": "2.0", **what}) + "\n")
-        p.stdin.flush()
+        put(p, json.dumps({"jsonrpc": "2.0", **what}))
 
     def ask(n, method, **params):
         tell(id=n, method=method, params=params)
-    tool, own_files, known = notes_tool(c), FILES / c.id, set()
-    ask(1, "initialize", protocolVersion=1, clientCapabilities={}, clientInfo={"name": "rabble", "version": "1"})
-    ask(2, "session/resume" if session else "session/new", cwd=str(HERE / "gemini"), mcpServers=[{"name": "room_notes", **tool, "env": []}],
-        additionalDirectories=[str(own_files)] if own_files.is_dir() else [], **({"sessionId": session} if session else {}),
-        _meta={"antigravity": {"systemPrompt": {"append": brief("Gemini")}, "eagerMcpServers": ["room_notes"]}})
     model, effort = (setting(c, "Gemini", x) for x in ("model", "effort"))
-    todo = [x for x in (("model", model if model != "default" else (model_of(c, "Gemini")["id"] if session else "default")), ("thought_level", effort or (effort_of(c, "Gemini") if session else ""))) if x[1] not in ("", "default")]
+    want = {"model": model if model != "default" else model_of(c, "Gemini")["id"], "thought_level": effort or effort_of(c, "Gemini")}
+    chosen = {"model": model != "default", "thought_level": bool(effort)}
+    # running: only what changed. Resumed: all of it. New: only what you chose.
+    todo = [(k, v) for k, v in want.items() if v not in ("", "default") and (had["conf"].get(k) != v if had else session or chosen[k])]
+
+    def go():
+        if todo:
+            name, value = todo.pop(0)
+            ask(3, "session/set_config_option", sessionId=out["session"], configId=name, value=value)
+        else:
+            ask(4, "session/prompt", sessionId=out["session"], prompt=[{"type": "text", "text": prompt}, *(
+                {"type": "image", "mimeType": kind, "data": base64.b64encode(f.read_bytes()).decode()} for f, kind in seen if f.is_file())])
+    if had:
+        out["session"] = session
+        go()
+    else:
+        ask(1, "initialize", protocolVersion=1, clientCapabilities={}, clientInfo={"name": "rabble", "version": "1"})
+        ask(2, "session/resume" if session else "session/new", cwd=str(GEMINI), mcpServers=[{"name": "room_notes", **tool, "env": []}],
+            additionalDirectories=[str(own_files)] if own_files.is_dir() else [], **({"sessionId": session} if session else {}),
+            _meta={"antigravity": {"systemPrompt": {"append": brief("Gemini")}, "eagerMcpServers": ["room_notes"]}})
+    heard = False
     for e in events(p):
+        heard = True
         m, d = e.get("method"), e.get("params") or {}
         if m == "session/request_permission":
             fine = str(d["toolCall"].get("name", "")).startswith("mcp_room_notes_")
@@ -689,12 +768,7 @@ def gemini(c, prompt, session, out, seen=()):
         elif e.get("id") in (2, 3):
             if e["id"] == 2:
                 out["session"] = session or e["result"]["sessionId"]
-            if todo:
-                name, value = todo.pop(0)
-                ask(3, "session/set_config_option", sessionId=out["session"], configId=name, value=value)
-            else:
-                ask(4, "session/prompt", sessionId=out["session"], prompt=[{"type": "text", "text": prompt}, *(
-                    {"type": "image", "mimeType": kind, "data": base64.b64encode(f.read_bytes()).decode()} for f, kind in seen if f.is_file())])
+            go()
         elif m == "session/update":
             u = d["update"]
             what, text = u["sessionUpdate"], (u.get("content") or {}).get("text", "") if isinstance(u.get("content"), dict) else ""
@@ -720,8 +794,11 @@ def gemini(c, prompt, session, out, seen=()):
             elif what == "usage_update" and u.get("used"):
                 out["size"] = u["used"]
     else:
+        if had and not heard and not c.live["Gemini"]["stopped"]:
+            end(p)
+            return gemini(c, prompt, session, out, seen)
         out.setdefault("error", "Gemini ended early.")
-    end(p)
+    keep_on(c, "Gemini", p, key, out, conf=want)
     threading.Thread(target=gemini_used, daemon=True).start()
 
 
@@ -934,7 +1011,6 @@ def run(c, a, prompt, upto, command=False, seen=()):
 
 
 def send(c, text, to, files=()):
-    global latest
     with lock:
         busy = [a for a in to if c.live[a]["state"] != "idle"]
         if busy:
@@ -958,8 +1034,6 @@ def send(c, text, to, files=()):
             return "The files did not arrive whole. Send them again."
         except (ValueError, OSError) as e:
             return f"The files were not saved. {e}"
-        latest = c.id
-        let_go(unless=c.id)
         chats[c.id] = c  # a new chat is kept from its first message on
         c.say("User", text, "command" if command else "message", to=to, **kept)
         c.room["hops"], c.room["due"] = 0, []
@@ -969,6 +1043,7 @@ def send(c, text, to, files=()):
             elif name in ("model", "effort"):
                 c.say(a, choose(c, a, name, arg), "command")
             elif a != "Claude" and (name == "clear" or a not in c.room["sessions"]):
+                let_go(a, c.id)
                 c.room["sessions"].pop(a, None)
                 c.room["size"].pop(a, None)
                 c.room["seen"][a] = c.room["from"][a] = len(c.room["messages"])
@@ -986,8 +1061,7 @@ def drop(id):
         (CHATS / f"{id}.json").rename(GONE / f"{id}.json")
         os.utime(GONE / f"{id}.json")
         del chats[id]
-        if kept and kept["chat"] == id:
-            let_go()
+        let_go(chat=id)
     sweep()
 
 
@@ -1105,7 +1179,7 @@ def change(d):
             return "Replies in a row: a whole number from 1 to 50."
         new = {"replies": replies, "name": " ".join(str(d.get("name", "")).split())[:40] or "the user", "models": found,
                "colours": colour_in(found, CONFIG["colours"], [(m.get("was"), n["name"]) for m, n in zip(d["models"], found)])}
-        f = HERE / "config.json"
+        f = DATA / "config.json"
         part = f.with_suffix(".part")
         part.touch(mode=0o600)
         part.write_text(json.dumps({**(json.loads(f.read_text()) if f.exists() else {}), **new}, indent=1))
@@ -1115,6 +1189,7 @@ def change(d):
                 offers.pop(m["name"], None)
         gone = {m["name"] for m in CONFIG["models"]} - {m["name"] for m in found}
         CONFIG.update(new)
+        let_go()  # all chats: your name and the agents here are part of what each was started with
         for c in chats.values():  # its Stop button goes with it
             stop(c, *gone)
         tried.clear()
@@ -1141,6 +1216,8 @@ def status(a, plan=True):
     s = ask_status(a, plan)
     if s["in"] is not None:
         new, signed[a] = s["in"] and signed.get(a) is False, s["in"]
+        if not s["in"]:
+            let_go(a)
         if new:  # its models and commands
             tried.pop(a, None)
             ask_engines()
@@ -1149,6 +1226,7 @@ def status(a, plan=True):
 
 def check_all():
     list(ThreadPoolExecutor().map(lambda a: status(a, False), SIGN_INS))
+    codex_reads()
 
 
 def keep_checking():
@@ -1161,8 +1239,7 @@ def sign_out(a):
     if any(c.live[a]["state"] != "idle" for c in list(chats.values())):
         return f"{a} is still answering in a chat. Wait or press Stop first."
     login(a, cancel=True)
-    if a == "Codex":
-        let_go()
+    let_go(a)
     try:
         r = tool_run(SIGN_INS[a][2], 30)
     except (OSError, subprocess.TimeoutExpired):
@@ -1239,8 +1316,30 @@ def login_state(a):
                       "said": lines[-1][-300:] if done and lines else ""}}
 
 
+# The page's own password. The cookie is made from it and a file of random bytes, so it outlasts a restart, and a new password ends it.
+one_try = threading.Lock()
+
+
+def cookie_for(password):
+    salt = DATA / "login.salt"
+    if not salt.exists():
+        salt.touch(mode=0o600)
+        salt.write_bytes(secrets.token_bytes(32))
+    return hashlib.scrypt(password.encode(), salt=salt.read_bytes(), n=2**14, r=8, p=1, dklen=32).hex()
+
+
+def ask_password():
+    password = getpass.getpass("Password for the page: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
+    if len(password) < 8:
+        sys.exit("The page needs a password of at least 8 characters.")
+    return cookie_for(password)
+
+
+COOKIE = ask_password() if ARGS.password else None
+
+
 class Page(BaseHTTPRequestHandler):
-    def reply(self, body, kind="application/json", code=200, save_as=None):
+    def reply(self, body, kind="application/json", code=200, save_as=None, cookie=None):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", kind)
@@ -1248,6 +1347,8 @@ class Page(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "frame-ancestors 'self'")  # no other site can show this page inside its own
+        if cookie:
+            self.send_header("Set-Cookie", f"rabble{CONFIG['port']}={cookie}; Path=/; Max-Age=7776000; HttpOnly; SameSite=Lax")
         if save_as:
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(save_as)}")
         self.end_headers()
@@ -1257,7 +1358,18 @@ class Page(BaseHTTPRequestHandler):
             pass  # the page was closed or reloaded meanwhile
 
     def known(self):
-        """Only answer under our own names: else a website could point its name at this machine and read along."""
+        """Only answer who has the password. Without one, only under our own names: else a website could point its name at this machine and read along."""
+        if COOKIE:
+            sent = re.search(rf"(?:^|;\s*)rabble{CONFIG['port']}=([0-9a-f]+)", self.headers.get("Cookie", ""))
+            if sent and hmac.compare_digest(sent[1], COOKIE):
+                return True
+            if self.command == "GET" and self.path == "/icon.svg":
+                return True
+            if self.command == "GET" and urlparse(self.path).path == "/":
+                self.reply((HERE / "login.html").read_bytes(), "text/html; charset=utf-8", 401)
+            else:
+                self.reply({"error": "Type the password first."}, code=401)
+            return False
         host = urlparse("//" + self.headers.get("Host", "")).hostname
         if host in ("localhost", "127.0.0.1", "::1", *(h.lower() for h in CONFIG["hosts"])):
             return True
@@ -1304,7 +1416,26 @@ class Page(BaseHTTPRequestHandler):
         else:
             self.reply({"error": "not found"}, code=404)
 
+    def log_in(self):
+        """One try at a time, and a wrong one takes a second, so guessing gets nowhere."""
+        size = int(self.headers.get("Content-Length", 0))
+        if self.headers.get_content_type() != "application/json" or not 0 <= size <= 10_000:
+            return self.reply({"error": "json only"}, code=415)
+        password = str(json.loads(self.rfile.read(size) or b"{}").get("password", ""))
+        if not one_try.acquire(timeout=10):
+            return self.reply({"error": "Too many tries at once. Wait a moment."}, code=429)
+        try:
+            cookie = cookie_for(password)
+            if hmac.compare_digest(cookie, COOKIE):
+                return self.reply({"error": None}, cookie=cookie)
+            time.sleep(1)
+        finally:
+            one_try.release()
+        self.reply({"error": "That isn't the password."}, code=403)
+
     def do_POST(self):
+        if COOKIE and self.path == "/password":
+            return self.log_in()
         if not self.known():
             return
         if self.headers.get_content_type() != "application/json":  # other sites can't send this without asking first
@@ -1371,10 +1502,11 @@ if __name__ == "__main__":
     threading.Thread(target=keep_looking, daemon=True).start()
     ask_engines()
     sweep()
-    server = ThreadingHTTPServer(("127.0.0.1", CONFIG["port"]), Page)
-    print(f"Rabble is on http://localhost:{CONFIG['port']}. The agents may read {FOLDER}. Ctrl+C ends it.", flush=True)
-    if Path(FOLDER).resolve() in (HERE, *HERE.parents):
-        print("That includes this app's own folder, with config.json and all chats. Start it from another folder if you don't want that.", flush=True)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # a plain kill ends it like Ctrl+C
+    server = ThreadingHTTPServer((ARGS.listen, CONFIG["port"]), Page)
+    print(f"Rabble is on http://{'localhost' if ARGS.listen in ('127.0.0.1', '0.0.0.0') else ARGS.listen}:{CONFIG['port']}. The agents may read {FOLDER}. Ctrl+C ends it.", flush=True)
+    if Path(FOLDER).resolve() in (DATA, *DATA.parents):
+        print("That includes the folder with config.json and all chats. Start it from another folder if you don't want that.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

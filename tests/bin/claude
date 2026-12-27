@@ -9,23 +9,34 @@ if sys.argv[1:3]==['auth','login']:
     open(os.path.expanduser('~/in'),'w'); sys.exit()
 
 if sys.argv[-1]=='/effort status': print('Effort level: auto (currently '+('low' if 'sonnet' in sys.argv else 'medium')+')'); sys.exit()
-if '--input-format' in sys.argv:
-    sys.stdin.readline()
-    print(json.dumps({"type":"control_response","response":{"response":{"commands":[{"name":"model","argumentHint":"<model>","description":"Set the model"},{"name":"effort","argumentHint":"<low|high>","description":"Set effort"},{"name":"context","description":"Show context use"},{"name":"clear","description":"Start over"},{"name":"compact","argumentHint":"<instructions>","description":"Shorten"},{"name":"advisor","argumentHint":"[fable|opus|off]","description":"Advisor"},{"name":"__hidden"}],"models":[{"value":"default","resolvedModel":"op","displayName":"Default (recommended)","supportedEffortLevels":["low","high","max"]},{"value":"opus","resolvedModel":"op","displayName":"Opus 5.6","supportedEffortLevels":["low","high","max"]},{"value":"sonnet","resolvedModel":"so","displayName":"Sonnet 5.6","supportedEffortLevels":["low","high"]}]}}}),flush=True); time.sleep(5); sys.exit()
-p=sys.stdin.read();
-if '--resume' in sys.argv and os.path.exists(os.path.expanduser('~/lost')): print(json.dumps({"type":"result","is_error":True,"session_id":"c1","errors":["No conversation found with session ID: c1"]})); sys.exit(1)
-if p.startswith('/'): print(json.dumps({"type":"result","session_id":"c1","result":"RAN "+p+" ARGS "+" ".join(sys.argv[sys.argv.index('--append-system-prompt')+2:])})); sys.exit()
-if 'FILES?' in p: print(json.dumps({"type":"result","session_id":"c1","result":"GOT "+p.replace("@","")+" DIR "+(sys.argv[sys.argv.index('--add-dir')+1] if '--add-dir' in sys.argv else 'none')})); sys.exit()
-if 'ARGS?' in p: print(json.dumps({"type":"result","session_id":"c1","result":"ARGS "+" ".join(sys.argv[sys.argv.index('--append-system-prompt')+2:])+(" LEAK" if '/context' in p else "")})); sys.exit()
-
+resume=sys.argv[sys.argv.index('--resume')+1] if '--resume' in sys.argv else '-'
+def flag(n): return os.path.exists(os.path.expanduser('~/'+n))
 o=lambda e:print(json.dumps(e),flush=True)
-if 'FAIL' in p: sys.stderr.write('stub broke\n'); sys.exit(1)
-ev=lambda e:o({"type":"stream_event","session_id":"c1","event":e})
-ev({"type":"content_block_start","content_block":{"type":"thinking"}})
-for w in "Checking the numbers first, then the file.".split(): ev({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":w+" "}}); time.sleep(.1)
-o({"type":"assistant","session_id":"c1","message":{"usage":{"input_tokens":130000 if "HEAVY" in p else 12000},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/work/handoff.md"}}]}}); time.sleep(.4)
-o({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":time.time()+3600},"seven_day":{"utilization":0.43,"resetsAt":time.time()+2e5}}}})
-t="**Short answer:** use `make`.\n\n- one\n- two\n\n```\nls -la\n```\n@GPT what do you think?" if 'PINGPONG' in p or 'stub gpt' in p else "Write `@codex` to ask it.\n\n> @codex like this\n\nor ``@codex``\n\n```\n@codex\n```" if 'QUOTED' in p else "Done."
-ev({"type":"content_block_start","content_block":{"type":"text"}})
-for i in range(0,len(t),6): ev({"type":"content_block_delta","delta":{"type":"text_delta","text":t[i:i+6]}}); time.sleep(.05)
-o({"type":"result","session_id":"c1","result":t})
+def answer(p):
+    if '--resume' in sys.argv and os.path.exists(os.path.expanduser('~/lost')): o(({"type":"result","is_error":True,"session_id":"c1","errors":["No conversation found with session ID: c1"]})); sys.exit(1)
+    if p.startswith('/'): o(({"type":"result","session_id":"c1","result":"RAN "+p+" ARGS "+" ".join(sys.argv[sys.argv.index('--append-system-prompt')+2:])})); return
+    if 'FILES?' in p: o(({"type":"result","session_id":"c1","result":"GOT "+p.replace("@","")+" DIR "+(sys.argv[sys.argv.index('--add-dir')+1] if '--add-dir' in sys.argv else 'none')})); return
+    if 'ARGS?' in p: o(({"type":"result","session_id":"c1","result":"ARGS "+" ".join(sys.argv[sys.argv.index('--append-system-prompt')+2:])+(" LEAK" if '/context' in p else "")})); return
+
+    if flag('slow'): time.sleep(20)
+    if 'FAIL' in p: sys.stderr.write('stub broke\n'); sys.exit(1)
+    ev=lambda e:o({"type":"stream_event","session_id":"c1","event":e})
+    ev({"type":"content_block_start","content_block":{"type":"thinking"}})
+    for w in "Checking the numbers first, then the file.".split(): ev({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":w+" "}}); time.sleep(.1)
+    o({"type":"assistant","session_id":"c1","message":{"usage":{"input_tokens":130000 if "HEAVY" in p else 12000},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/work/handoff.md"}}]}}); time.sleep(.4)
+    o({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":time.time()+3600},"seven_day":{"utilization":0.43,"resetsAt":time.time()+2e5}}}})
+    t="**Short answer:** use `make`.\n\n- one\n- two\n\n```\nls -la\n```\n@GPT what do you think?" if 'PINGPONG' in p or 'stub gpt' in p else "Write `@codex` to ask it.\n\n> @codex like this\n\nor ``@codex``\n\n```\n@codex\n```" if 'QUOTED' in p else "Done."
+    ev({"type":"content_block_start","content_block":{"type":"text"}})
+    for i in range(0,len(t),6): ev({"type":"content_block_delta","delta":{"type":"text_delta","text":t[i:i+6]}}); time.sleep(.05)
+    o({"type":"result","session_id":"c1","result":t})
+
+for n,line in enumerate(sys.stdin):
+    d=json.loads(line)
+    if d['type']=='control_request':
+        print(json.dumps({"type":"control_response","response":{"response":{"commands":[{"name":"model","argumentHint":"<model>","description":"Set the model"},{"name":"effort","argumentHint":"<low|high>","description":"Set effort"},{"name":"context","description":"Show context use"},{"name":"clear","description":"Start over"},{"name":"compact","argumentHint":"<instructions>","description":"Shorten"},{"name":"advisor","argumentHint":"[fable|opus|off]","description":"Advisor"},{"name":"__hidden"}],"models":[{"value":"default","resolvedModel":"op","displayName":"Default (recommended)","supportedEffortLevels":["low","high","max"]},{"value":"opus","resolvedModel":"op","displayName":"Opus 5.6","supportedEffortLevels":["low","high","max"]},{"value":"sonnet","resolvedModel":"so","displayName":"Sonnet 5.6","supportedEffortLevels":["low","high"]}]}}}),flush=True); time.sleep(5); sys.exit()
+    p=d['message']['content']
+    if n and (flag('die') or flag('lost')):  # a waiting one that is gone when the next message comes
+        if flag('die'): os.remove(os.path.expanduser('~/die'))
+        sys.exit()
+    open(os.path.expanduser('~/claude-ran'),'a').write(f"{os.getpid()} {resume} {p.split()[-1]}\n")
+    answer(p)

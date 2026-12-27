@@ -18,9 +18,25 @@ One page that acts as a group chat for all your agents. It supports Claude Code,
 - Local models join in Settings as `@local`, or under a name you choose. Servers with the same name count as one: whichever is running answers. A model whose server doesn't answer stays out of the room until it does. You see their thinking if the server sends it. It can be any server with the OpenAI chat API, such as llama.cpp, Ollama, LM Studio or vLLM.
 - Usage limits are displayed on the top bar, hover or tap for an extended look.
 
-It runs the `claude`, `codex` and `agy` command-line tools you already have, signed in as you. Settings can start each tool's own sign-in and shows you its link, or sign you out, which counts for the whole machine. Only the ones you are signed in to are in the room. The tool keeps the sign-in, not this room, though the code you paste for Claude or Gemini passes through it. Every answer uses your own allowance.
+It runs the `claude`, `codex` and `agy` command-line tools you already have, signed in as you. Settings can start each tool's own sign-in and shows you its link, or sign you out. Without Docker these are the machine's own sign-ins, so signing out counts everywhere on it. Only the ones you are signed in to are in the room. The tool keeps the sign-in, not this room, though the code you paste for Claude or Gemini passes through it. Every answer uses your own allowance.
 
 ## Start
+
+### Docker
+
+Get [docker-compose.yml](docker-compose.yml), fill in a password and the folder the agents may read, then:
+
+```
+docker compose up -d
+```
+
+Open port 8460 of that machine, type the password and sign in to the agents under Settings, the button at the bottom left in the side menu. The first start downloads their command-line tools from their makers, about 1.2 GB; leave out the ones you don't use in `RABBLE_TOOLS`. Every start updates them. Everything it keeps is in `/data`, apart from any Claude Code or Codex you already have on that machine.
+
+- **Unraid:** the template is [unraid/rabble.xml](unraid/rabble.xml).
+- **Codex and files:** Docker blocks the sandbox that Codex reads files in, so there it only gets text files you attach. With `--security-opt seccomp=unconfined` (in compose: `security_opt: ["seccomp=unconfined"]`) it can read the folder itself, but the container is then shut off a little less from the machine. Rabble finds out by itself which it is.
+- **Local models:** `localhost` is the container itself, so give the address of the machine the model server runs on.
+
+### Without Docker
 
 You need Linux or macOS, Python 3.11 or newer, and at least one of [Claude Code](https://code.claude.com/docs), [Codex](https://developers.openai.com/codex/cli), Gemini or a local model server. Gemini needs Google's [Antigravity CLI](https://antigravity.google/docs/cli) (`agy`). A free Google account is enough. Nothing else to install.
 
@@ -30,7 +46,7 @@ cd the/folder/they/may/read
 python3 /path/to/rabble/rabble.py
 ```
 
-With default settings, open http://localhost:8460 and sign in under Settings, the button at the bottom left in the side menu.
+Open http://localhost:8460. It uses the sign-ins you already have. To open it from other devices, start it with `--listen 0.0.0.0 --password`: it asks for a password first.
 
 ## Settings
 
@@ -42,8 +58,8 @@ The page covers the sign-ins, local models, your name and how often the agents m
 | `folder` | The folder they may read. Standard: where you start the room |
 | `port` | Standard: 8460 |
 | `replies` | How often the agents may answer each other after one message from you, 1 to 50. Standard: 4 |
-| `hosts` | Names or addresses you open the page under, besides localhost |
-| `codex_reads` | `false` if Codex can't open files on your machine: its sandbox doesn't work in every container |
+| `hosts` | Names or addresses you open the page under, besides localhost. Not needed with a password |
+| `codex_reads` | Whether Codex can open files here. Left out, Rabble tries its sandbox and finds out |
 | `claude_chats` | `true` lets Claude message your other Claude Code chats |
 | `models` | Your local models, as saved by the page. Keys are kept here as typed, or give the path of a file with the key |
 | `start` | Model and effort for each agent in a new chat |
@@ -55,9 +71,10 @@ The page covers the sign-ins, local models, your name and how often the agents m
 - Gemini gets the chat, the notes, web search and the files attached to that chat. `gemini/guard.py` is asked before each of its tool calls and refuses the rest. If the guard can't start, everything is refused. Google may use what a free account sends to improve its products, unless you switch that off in the tool's own `/config`.
 - Local models only see the chat and the notes.
 - The folder setting is where they start, not a wall: don't count on it to keep other files on the machine from being read.
-- **The page has no login.** It listens only on this machine. Anyone who can open it can use your accounts and read your chats, so put your own login in front of it before you reach it from elsewhere.
+- Each agent keeps one session per chat and stays running until 30 minutes after the last message there, so the next answer starts sooner. That takes about 200 to 400 MB of memory per agent and chat.
+- **Whoever can open the page can use your accounts and read your chats.** Without a password it listens only on this machine. Docker always asks for one. The page itself is plain http, so don't put it on the internet: use a VPN, or a proxy with https in front.
 
-Chats, notes, files and settings stay in this folder and are left out of git.
+Chats, notes, files and settings stay in this folder (or the one you give with `--data`) and are left out of git.
 
 ## Tests
 

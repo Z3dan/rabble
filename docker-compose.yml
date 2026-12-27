@@ -1,0 +1,14 @@
+services:
+  rabble:
+    image: ghcr.io/z3dan/rabble:latest
+    container_name: rabble
+    restart: unless-stopped
+    ports: ["8460:8460"]
+    environment:
+      RABBLE_PASSWORD: ""  # at least 8 characters
+      PUID: 1000
+      PGID: 1000
+      RABBLE_TOOLS: claude codex agy  # leave out what you don't use
+    volumes:
+      - ./data:/data  # chats, settings, sign-ins and the tools
+      - ./folder:/folder:ro  # what the agents may read

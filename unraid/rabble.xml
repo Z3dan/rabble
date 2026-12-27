@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Rabble</Name>
+  <Repository>ghcr.io/z3dan/rabble:latest</Repository>
+  <Registry>https://github.com/Z3dan/rabble/pkgs/container/rabble</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Z3dan/rabble/issues</Support>
+  <Project>https://github.com/Z3dan/rabble</Project>
+  <Overview>One page that acts as a group chat for all your agents. It supports Claude Code, Codex, Gemini and local models, and they can talk to each other. The first start downloads the agents' own command-line tools (about 1.2 GB); then sign in to each under Settings on the page. You need your own account for each, answers use its allowance.</Overview>
+  <Category>AI: Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8460]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Z3dan/rabble/main/unraid/rabble.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Z3dan/rabble/main/unraid/rabble.png</Icon>
+  <ExtraParams/>
+  <Config Name="Port" Target="8460" Default="8460" Mode="tcp" Description="Where the page opens" Type="Port" Display="always" Required="true" Mask="false">8460</Config>
+  <Config Name="Password" Target="RABBLE_PASSWORD" Default="" Mode="" Description="For the page, at least 8 characters. Whoever has it can use your accounts." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/rabble" Mode="rw" Description="Chats, settings, sign-ins and the agents' tools" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/rabble</Config>
+  <Config Name="Folder" Target="/folder" Default="" Mode="ro" Description="What the agents may read. Leave empty for none." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Tools" Target="RABBLE_TOOLS" Default="claude codex agy" Mode="" Description="Which tools to download. Leave out what you don't use; agy is Gemini." Type="Variable" Display="always" Required="false" Mask="false">claude codex agy</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User it runs as" Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group it runs as" Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
+</Container>
