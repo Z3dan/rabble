@@ -107,10 +107,11 @@ function drawTo(a){$('#to').replaceChildren(...a.map(n=>{const b=el('button',n,'
 const inOrder=l=>AGENTS.filter(n=>l.includes(n)),named=m=>NAMES[{gpt:'codex'}[m.toLowerCase()]||m.toLowerCase()]||[],colour=m=>{const l=named(m);return l.length==1?l[0]:OLD[m.toLowerCase()]||''}
 const clock=s=>s<60?Math.floor(s)+' s':Math.floor(s/60)+' min '+Math.floor(s%60)+' s'
 let last=['Claude'],count=-1,first,offline=false,ready=false,drawn={},cur=location.hash.slice(1)||undefined,drafts={},kept={},adding=[],listed=''
-// Text to page: bold, code, links, lists, headings and code blocks. Everything else stays as written
-function inline(p,s){for(const x of s.split(/(`[^`\n]+`|\*\*[^\n]+?\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/)){let m
+// Text to page: bold, code, links, lists, headings and code blocks. Everything else stays as written. A link is only ever http, https or mailto:
+// an answer can hold text from anywhere, and javascript: or another program's address would run something
+function inline(p,s){for(const x of s.split(/(`[^`\n]+`|\*\*[^\n]+?\*\*|\[[^\]\n]+\]\((?:https?:\/\/|mailto:)[^\s)]+\))/i)){let m
 if(/^`.+`$/.test(x))p.append(el('code','',x.slice(1,-1)));else if(m=x.match(/^\*\*(.+)\*\*$/)){const b=el('b');inline(b,m[1]);p.append(b)}
-else if(m=x.match(/^\[(.+)\]\((.+)\)$/)){const a=el('a','',m[1]);a.href=m[2];a.target='_blank';a.rel='noreferrer';p.append(a)}else p.append(...x.split(NAMED).map((y,i)=>i%2?el('b','at '+colour(y.slice(1)),y):y))}return p}
+else if(m=x.match(/^\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)$/i)){const a=el('a','',m[1]);a.href=m[2];a.target='_blank';a.rel='noreferrer';p.append(a)}else p.append(...x.split(NAMED).map((y,i)=>i%2?el('b','at '+colour(y.slice(1)),y):y))}return p}
 // '- [ ]' and '- [x]' are boxes. Each knows where its mark stands in the text, so a note can tick it
 function task(m,at){const li=el('li','task'),l=el('label','tick'),b=el('input');b.type='checkbox';b.checked=m[1]!=' ';b.disabled=true;b.dataset.at=at;b.setAttribute('aria-label',m[2]);l.append(b);li.append(l);return inline(li,m[2])}
 function md(s){const d=el('div','body');let next=0;s.split(/```/).forEach((part,i)=>{let pos=next;next+=part.length+3;if(i%2){const p=el('pre');p.append(el('code','',part.replace(/^\w*\n/,'').trimEnd()));d.append(p);return}

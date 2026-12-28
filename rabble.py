@@ -1369,6 +1369,13 @@ def logged_in(token):
         return any(hmac.compare_digest(h, kept) and until > now for kept, until in tokens.items())
 
 
+def policy(page):
+    """What the browser may run: the one script in the page itself, nothing that got in with a message. And no other site can show this page inside its own."""
+    script = re.search(rb"<script>(.*?)</script>", page, re.S)
+    allowed = f"'sha256-{base64.b64encode(hashlib.sha256(script[1]).digest()).decode()}'" if script else "'none'"
+    return f"script-src {allowed}; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
+
+
 class Page(BaseHTTPRequestHandler):
     def reply(self, body, kind="application/json", code=200, save_as=None, cookies=()):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -1377,7 +1384,7 @@ class Page(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "frame-ancestors 'self'")  # no other site can show this page inside its own
+        self.send_header("Content-Security-Policy", policy(body if kind.startswith("text/html") else b""))
         for cookie in cookies:
             self.send_header("Set-Cookie", cookie)
         if save_as:

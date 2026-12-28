@@ -22,6 +22,6 @@ one() {
 }
 
 port=${PORT:-8470} jobs='' failed=0
-for t in ${*:-chats list commands buttons names notes rename edit settings files delete heavy gemini keep open transcript faults login}; do port=$((port + 1)); one "$t" $port & jobs="$jobs $!"; done
+for t in ${*:-chats list commands buttons names notes rename edit settings files delete heavy gemini keep open transcript faults login links}; do port=$((port + 1)); one "$t" $port & jobs="$jobs $!"; done
 for j in $jobs; do wait "$j" || failed=1; done
 exit $failed
