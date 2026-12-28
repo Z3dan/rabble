@@ -349,7 +349,7 @@ fill([]);url.onchange=key.onchange=check;const two=el('div','two');two.append(la
 c.append(two,labelled('Key',key),labelled('Model',pick),l,say);c.read=()=>({name:name.value,url:url.value,key:keyNow(),model:pick.value,was:m.name});if(m.url)check();return c}
 async function openSettings(){drawer(false);$('#setE').textContent='';let d;try{d=await(await fetch('settings')).json()}catch{$('#error').textContent='No connection to the room.';return}$('#me').value=d.name=='the user'?'':d.name;$('#hops').value=d.replies;$('#outs').hidden=!d.password;$('#own').replaceChildren(...d.models.map(ownCard));signShown='';SET.showModal();signs()}
 $('#settings').onclick=openSettings;$('#setX').onclick=()=>SET.close();$('#addOwn').onclick=()=>{const c=ownCard({});$('#own').append(c);c.querySelector('input').focus()}
-const logOut=async everywhere=>{try{await postJSON('logout',{everywhere});location.reload()}catch{$('#setE').textContent='Not logged out: no connection to the room.'}}
+const logOut=async everywhere=>{try{const d=await postJSON('logout',{everywhere});if(d.error)try{sessionStorage.said=d.error}catch{}location.reload()}catch{$('#setE').textContent='Not logged out: no connection to the room.'}}
 $('#out').onclick=()=>logOut(false);$('#outAll').onclick=()=>logOut(true)
 SET.onclose=()=>{clearTimeout(signTimer);T.focus()}
 $('#sf').onsubmit=async e=>{e.preventDefault();const d=await post('settings',{name:$('#me').value,replies:$('#hops').value,models:[...$('#own').children].map(c=>c.read())});$('#setE').textContent=d?'':$('#error').textContent;$('#error').textContent='';if(d){SET.close();offers={};asked=0;tick()}}

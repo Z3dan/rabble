@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One page where you talk to Claude Code, Codex and your own local models together. It runs the command-line tools, signed in as you.
 Listens only on this machine unless you start it with a password: see README.md."""
-import argparse, base64, binascii, getpass, hashlib, hmac, itertools, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, tomllib
+import argparse, base64, binascii, functools, getpass, hashlib, hmac, itertools, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, tomllib
 from collections import defaultdict
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -1349,14 +1349,40 @@ def login_state(a):
 # so a login outlasts a restart. The hash is keyed with the password, so after a new password no old token fits.
 LOGINS, LASTS = DATA / "logins.json", 90 * 24 * 3600
 one_try = threading.Lock()
+guesses = {}  # {address: (wrong passwords in a row, when it may try again)}
+
+
+def wait_for(who):
+    """Seconds until this address may try a password again."""
+    with lock:
+        return max(0, guesses.get(who, (0, 0))[1] - time.monotonic())
+
+
+def guessed_wrong(who):
+    """From the tenth wrong password in a row each one costs a longer wait: 2, 4, 8, 16, then 30 seconds. An hour without a try and it is forgotten.
+    It counts for each address, so nobody is kept out by a guesser elsewhere. Behind a proxy all share the proxy's address, and so one wait:
+    the header that names the real one is not believed, as whoever comes past the proxy could write a new one there for each guess."""
+    with lock:
+        now = time.monotonic()
+        for k in [k for k, (_, free) in guesses.items() if now - free > 3600]:
+            del guesses[k]
+        n = guesses.get(who, (0, 0))[0] + 1
+        guesses[who] = n, now + (min(30, 2 ** min(n - 9, 5)) if n > 9 else 0)
+    print(f"Wrong password from {who}, {n} in a row.", flush=True)
+
+
+@functools.cache
+def salt():
+    """Made once and read once: without the file nobody's password would fit any more."""
+    f = DATA / "login.salt"
+    if not f.exists():
+        f.touch(mode=0o600)
+        f.write_bytes(secrets.token_bytes(32))
+    return f.read_bytes()
 
 
 def key_for(password):
-    salt = DATA / "login.salt"
-    if not salt.exists():
-        salt.touch(mode=0o600)
-        salt.write_bytes(secrets.token_bytes(32))
-    return hashlib.scrypt(password.encode(), salt=salt.read_bytes(), n=2**14, r=8, p=1, dklen=32)
+    return hashlib.scrypt(password.encode(), salt=salt() + b"2", n=2**14, r=8, p=1, dklen=32)  # 2: in the first version the key was also the cookie
 
 
 def ask_password():
@@ -1375,6 +1401,7 @@ def kept_logins():
 
 KEY = ask_password() if ARGS.password else None
 tokens = kept_logins()  # {hash of a token: when it ends}
+COOKIE = "rabble" + hashlib.sha256(salt()).hexdigest()[:8] if KEY else ""  # its own for each copy of Rabble: browsers send a cookie to every port of a machine
 
 
 def hashed(token):
@@ -1382,14 +1409,18 @@ def hashed(token):
 
 
 def keep_logins():
-    """Save them, under the lock. The ended ones go, and past 100 the oldest."""
+    """Save them, under the lock. The ended ones go, and past 100 the oldest. Returns why it failed, if it did."""
     global tokens
     tokens = dict(sorted(((h, until) for h, until in tokens.items() if until > time.time()), key=lambda x: x[1])[-100:])
     part = LOGINS.with_suffix(".part")
-    part.unlink(missing_ok=True)
-    part.touch(mode=0o600)
-    part.write_text(json.dumps(tokens))
-    part.replace(LOGINS)  # in one step: a crash leaves the old file or the new one
+    try:
+        part.unlink(missing_ok=True)
+        part.touch(mode=0o600)
+        part.write_text(json.dumps(tokens))
+        part.replace(LOGINS)  # in one step: a crash leaves the old file or the new one
+    except OSError as e:
+        print(f"The logins could not be saved: {e}", flush=True)
+        return e.strerror or str(e)
 
 
 def logged_in(token):
@@ -1438,7 +1469,7 @@ class Page(BaseHTTPRequestHandler):
             self.close_connection = True  # the page was closed or reloaded meanwhile
 
     def tokens_sent(self):
-        return re.findall(rf"(?:^|;)\s*rabble{CONFIG['port']}s?=([0-9a-f]+)", self.headers.get("Cookie", ""))
+        return re.findall(rf"(?:^|;)\s*(?:__Host-)?{COOKIE}=([0-9a-f]+)", self.headers.get("Cookie", ""))
 
     def known(self):
         self.inside = self.may_enter()
@@ -1539,16 +1570,25 @@ class Page(BaseHTTPRequestHandler):
             self.reply({"error": "not found"}, code=404)
 
     def log_in(self):
-        """One try at a time, and a wrong one takes a second, so guessing gets nowhere."""
+        """One try at a time, and a wrong one takes a second. After ten in a row the address it came from has to wait, see guessed_wrong."""
+        who, slow = self.client_address[0], lambda s: self.reply({"error": f"Too many wrong passwords from your address. Try again in {int(s) + 1} s."}, code=429)
+        if wait := wait_for(who):
+            return slow(wait)
         d = self.sent(10_000)
         if d is None:
             return
         password = str(d.get("password", ""))
-        if not one_try.acquire(timeout=10):
+        if not one_try.acquire(timeout=20):
             return self.reply({"error": "Too many tries at once. Wait a moment."}, code=429)
         try:
+            if wait := wait_for(who):  # others from there were wrong meanwhile
+                return slow(wait)
             right = hmac.compare_digest(key_for(password), KEY)
-            if not right:
+            if right:
+                with lock:
+                    guesses.pop(who, None)
+            else:
+                guessed_wrong(who)
                 time.sleep(1)
         finally:
             one_try.release()
@@ -1557,12 +1597,11 @@ class Page(BaseHTTPRequestHandler):
         token = secrets.token_hex(32)
         with lock:
             tokens[hashed(token)] = time.time() + LASTS
-            keep_logins()
-        # A proxy in front says the page was opened over https: the browser then never sends this cookie over http. Believing the header
-        # is safe, as it only changes the cookie given to whoever sent it. It has a name of its own, since plain http can't replace a Secure one.
-        https = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
-        name = f"rabble{CONFIG['port']}{'s' if https else ''}"
-        self.reply({"error": None}, cookies=[f"{name}={token}; Path=/; Max-Age={LASTS}; HttpOnly; SameSite=Lax{'; Secure' if https else ''}"])
+            keep_logins()  # when that fails, this login lasts until a restart
+        # The page itself, or a proxy in front, says that it was opened over https: the browser then never sends this cookie over http. Believing them
+        # is safe, as it only changes the cookie given to whoever sent it. __Host- keeps other names of the same domain from setting it.
+        https = d.get("https") is True or self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+        self.reply({"error": None}, cookies=[f"{'__Host-' if https else ''}{COOKIE}={token}; Path=/; Max-Age={LASTS}; HttpOnly; SameSite=Lax{'; Secure' if https else ''}"])
 
     def log_out(self, everywhere):
         with lock:
@@ -1570,9 +1609,9 @@ class Page(BaseHTTPRequestHandler):
                 tokens.clear()
             for token in self.tokens_sent():
                 tokens.pop(hashed(token), None)
-            keep_logins()
-        name = f"rabble{CONFIG['port']}"
-        self.reply({"error": None}, cookies=[f"{name}=; Path=/; Max-Age=0", f"{name}s=; Path=/; Max-Age=0; Secure"])
+            failed = keep_logins()
+        self.reply({"error": failed and f"Logged out, but the login file was not saved: {failed}. A restart would let the old login in again. Fix that, then log in once."},
+                   cookies=[f"{COOKIE}=; Path=/; Max-Age=0", f"__Host-{COOKIE}=; Path=/; Max-Age=0; Secure"])
 
     def post(self):
         if KEY and self.path == "/password":

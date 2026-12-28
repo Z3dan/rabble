@@ -15,6 +15,7 @@ input{margin-top:4px}button{background:#e6e9ea;color:#15181a;border:0;cursor:poi
 <script>
 const f=document.querySelector('form'),b=f.querySelector('button'),say=f.querySelector('p'),p=f.querySelector('#p')
 f.querySelector('#plain').hidden=isSecureContext // https, or this machine itself
-f.onsubmit=async e=>{e.preventDefault();b.disabled=true;say.textContent='';try{const d=await(await fetch('password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p.value})})).json();if(!d.error)return location.reload();say.textContent=d.error;p.select()}catch{say.textContent='No connection to the room.'}b.disabled=false}
+try{say.textContent=sessionStorage.said||'';delete sessionStorage.said}catch{} // what went wrong with logging out
+f.onsubmit=async e=>{e.preventDefault();b.disabled=true;say.textContent='';try{const d=await(await fetch('password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p.value,https:location.protocol=='https:'})})).json();if(!d.error)return location.reload();say.textContent=d.error;p.select()}catch{say.textContent='No connection to the room.'}b.disabled=false}
 </script>
 </html>
