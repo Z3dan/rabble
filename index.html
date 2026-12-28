@@ -89,7 +89,8 @@ button{font:inherit;font-size:15px;color:var(--text);background:none;border:1px 
 <div class="sbody"><section><h3>Sign-ins</h3><p class="quiet">The tools’ own sign-ins. In Docker they are Rabble’s alone, else the whole machine shares them.</p><div id="signs"><p class="quiet">Checking the sign-ins.</p></div></section>
 <section><h3>Local models</h3><p class="quiet">Any server with an OpenAI-style address: llama.cpp, Ollama, LM Studio, vLLM. It answers to @local, or another name you give it. Servers with the same name count as one: whichever is running answers.</p><div id="own"></div><button type="button" id="addOwn">Add a local model</button></section>
 <section><h3>You</h3><label>Your name and what agents call you<input id="me" maxlength="40" autocomplete="off"></label></section>
-<section><h3>Agents among themselves</h3><label>Replies to each other before they wait for you<input id="hops" type="number" min="1" max="50" required></label></section></div>
+<section><h3>Agents among themselves</h3><label>Replies to each other before they wait for you<input id="hops" type="number" min="1" max="50" required></label></section>
+<section id="outs" hidden><h3>Page password</h3><p class="quiet">A login lasts 90 days. Logging out here leaves the tools signed in.</p><div class="line"><button type="button" id="out">Log out</button><button type="button" id="outAll">Log out everywhere</button></div></section></div>
 <div class="sfoot"><p id="setE" role="alert"></p><button id="setS">Save</button></div></form></dialog>
 <script>
 const $=s=>document.querySelector(s),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
@@ -343,8 +344,10 @@ const check=async()=>{if(!url.value.trim())return;say.className='step quiet';say
 say.className='step '+(d.error?'bad':'good');say.textContent=d.error||'Connected, '+d.models.length+(d.models.length==1?' model.':' models.');if(!d.error)fill(d.models)}
 fill([]);url.onchange=key.onchange=check;const two=el('div','two');two.append(labelled('Name',name),labelled('Address',url));const l=el('div','line');l.append(button('Check',check),button('Remove',()=>{c.remove();$('#addOwn').focus()}))
 c.append(two,labelled('Key, or the path of a file with the key',key),labelled('Model',pick),l,say);c.read=()=>({name:name.value,url:url.value,key:keyNow(),model:pick.value,was:m.name});if(m.url)check();return c}
-async function openSettings(){drawer(false);$('#setE').textContent='';let d;try{d=await(await fetch('settings')).json()}catch{$('#error').textContent='No connection to the room.';return}$('#me').value=d.name=='the user'?'':d.name;$('#hops').value=d.replies;$('#own').replaceChildren(...d.models.map(ownCard));signShown='';SET.showModal();signs()}
+async function openSettings(){drawer(false);$('#setE').textContent='';let d;try{d=await(await fetch('settings')).json()}catch{$('#error').textContent='No connection to the room.';return}$('#me').value=d.name=='the user'?'':d.name;$('#hops').value=d.replies;$('#outs').hidden=!d.password;$('#own').replaceChildren(...d.models.map(ownCard));signShown='';SET.showModal();signs()}
 $('#settings').onclick=openSettings;$('#setX').onclick=()=>SET.close();$('#addOwn').onclick=()=>{const c=ownCard({});$('#own').append(c);c.querySelector('input').focus()}
+const logOut=async everywhere=>{try{await postJSON('logout',{everywhere});location.reload()}catch{$('#setE').textContent='Not logged out: no connection to the room.'}}
+$('#out').onclick=()=>logOut(false);$('#outAll').onclick=()=>logOut(true)
 SET.onclose=()=>{clearTimeout(signTimer);T.focus()}
 $('#sf').onsubmit=async e=>{e.preventDefault();const d=await post('settings',{name:$('#me').value,replies:$('#hops').value,models:[...$('#own').children].map(c=>c.read())});$('#setE').textContent=d?'':$('#error').textContent;$('#error').textContent='';if(d){SET.close();offers={};asked=0;tick()}}
 $('#new').onclick=()=>{undoChat();openChat('');T.focus()}

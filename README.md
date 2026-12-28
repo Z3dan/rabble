@@ -72,7 +72,7 @@ The page covers the sign-ins, local models, your name and how often the agents m
 - Local models only see the chat and the notes.
 - The folder setting is where they start, not a wall: don't count on it to keep other files on the machine from being read.
 - Each agent keeps one session per chat and stays running until 30 minutes after the last message there, so the next answer starts sooner. That takes about 200 to 400 MB of memory per agent and chat.
-- **Whoever can open the page can use your accounts and read your chats.** Without a password it listens only on this machine. Docker always asks for one. The page itself is plain http, so don't put it on the internet: use a VPN, or a proxy with https in front.
+- **Whoever can open the page can use your accounts and read your chats.** Without a password it listens only on this machine. Docker always asks for one. The page itself is plain http, so don't put it on the internet: use a VPN, or a proxy with https in front that sends `X-Forwarded-Proto`, which keeps the login cookie off http. A login lasts 90 days; Log out in Settings ends it sooner.
 
 Chats, notes, files and settings stay in this folder (or the one you give with `--data`) and are left out of git.
 

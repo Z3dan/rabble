@@ -8,12 +8,13 @@ form{width:min(320px,calc(100vw - 32px));display:grid;gap:14px;justify-items:cen
 h1{font-size:22px;margin:0}label{width:100%;font-size:14px;color:#9aa5a8}
 input,button{width:100%;min-height:44px;border-radius:10px;border:1px solid #4a5458;background:#1f2427;color:inherit;font:inherit;padding:0 12px}
 input{margin-top:4px}button{background:#e6e9ea;color:#15181a;border:0;cursor:pointer}button:disabled{opacity:.55;cursor:default}
-:focus-visible{outline:2px solid #7dd3d0;outline-offset:2px}p{margin:0;min-height:1.55em;color:#ff8a80}
+:focus-visible{outline:2px solid #7dd3d0;outline-offset:2px}p{margin:0;min-height:1.55em;color:#ff8a80}#plain{min-height:0;font-size:14px;color:#9aa5a8;text-align:center}
 </style>
 <form><img src="icon.svg" width="72" height="72" alt=""><h1>Rabble</h1>
-<label>Password<input id="p" type="password" autocomplete="current-password" required autofocus></label><button>Open</button><p role="alert"></p></form>
+<label>Password<input id="p" type="password" autocomplete="current-password" required autofocus></label><button>Open</button><p role="alert"></p><p id="plain" hidden>This page is on plain http. Without a VPN, others on the network can read the password.</p></form>
 <script>
 const f=document.querySelector('form'),b=f.querySelector('button'),say=f.querySelector('p'),p=f.querySelector('#p')
+f.querySelector('#plain').hidden=isSecureContext // https, or this machine itself
 f.onsubmit=async e=>{e.preventDefault();b.disabled=true;say.textContent='';try{const d=await(await fetch('password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p.value})})).json();if(!d.error)return location.reload();say.textContent=d.error;p.select()}catch{say.textContent='No connection to the room.'}b.disabled=false}
 </script>
 </html>

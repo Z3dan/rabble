@@ -1316,30 +1316,61 @@ def login_state(a):
                       "said": lines[-1][-300:] if done and lines else ""}}
 
 
-# The page's own password. The cookie is made from it and a file of random bytes, so it outlasts a restart, and a new password ends it.
+# The page's own password. Each login gets a token of its own, as the browser's cookie. The server keeps only a hash of it and when it ends,
+# so a login outlasts a restart. The hash is keyed with the password, so after a new password no old token fits.
+LOGINS, LASTS = DATA / "logins.json", 90 * 24 * 3600
 one_try = threading.Lock()
 
 
-def cookie_for(password):
+def key_for(password):
     salt = DATA / "login.salt"
     if not salt.exists():
         salt.touch(mode=0o600)
         salt.write_bytes(secrets.token_bytes(32))
-    return hashlib.scrypt(password.encode(), salt=salt.read_bytes(), n=2**14, r=8, p=1, dklen=32).hex()
+    return hashlib.scrypt(password.encode(), salt=salt.read_bytes(), n=2**14, r=8, p=1, dklen=32)
 
 
 def ask_password():
     password = getpass.getpass("Password for the page: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
     if len(password) < 8:
         sys.exit("The page needs a password of at least 8 characters.")
-    return cookie_for(password)
+    return key_for(password)
 
 
-COOKIE = ask_password() if ARGS.password else None
+def kept_logins():
+    try:
+        return {h: float(until) for h, until in json.loads(LOGINS.read_text()).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}  # none yet, or unreadable: everyone types the password again
+
+
+KEY = ask_password() if ARGS.password else None
+tokens = kept_logins()  # {hash of a token: when it ends}
+
+
+def hashed(token):
+    return hmac.new(KEY, token.encode(), "sha256").hexdigest()
+
+
+def keep_logins():
+    """Save them, under the lock. The ended ones go, and past 100 the oldest."""
+    global tokens
+    tokens = dict(sorted(((h, until) for h, until in tokens.items() if until > time.time()), key=lambda x: x[1])[-100:])
+    part = LOGINS.with_suffix(".part")
+    part.unlink(missing_ok=True)
+    part.touch(mode=0o600)
+    part.write_text(json.dumps(tokens))
+    part.replace(LOGINS)  # in one step: a crash leaves the old file or the new one
+
+
+def logged_in(token):
+    h, now = hashed(token), time.time()
+    with lock:
+        return any(hmac.compare_digest(h, kept) and until > now for kept, until in tokens.items())
 
 
 class Page(BaseHTTPRequestHandler):
-    def reply(self, body, kind="application/json", code=200, save_as=None, cookie=None):
+    def reply(self, body, kind="application/json", code=200, save_as=None, cookies=()):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", kind)
@@ -1347,8 +1378,8 @@ class Page(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "frame-ancestors 'self'")  # no other site can show this page inside its own
-        if cookie:
-            self.send_header("Set-Cookie", f"rabble{CONFIG['port']}={cookie}; Path=/; Max-Age=7776000; HttpOnly; SameSite=Lax")
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
         if save_as:
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(save_as)}")
         self.end_headers()
@@ -1357,11 +1388,13 @@ class Page(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass  # the page was closed or reloaded meanwhile
 
+    def tokens_sent(self):
+        return re.findall(rf"(?:^|;)\s*rabble{CONFIG['port']}s?=([0-9a-f]+)", self.headers.get("Cookie", ""))
+
     def known(self):
         """Only answer who has the password. Without one, only under our own names: else a website could point its name at this machine and read along."""
-        if COOKIE:
-            sent = re.search(rf"(?:^|;\s*)rabble{CONFIG['port']}=([0-9a-f]+)", self.headers.get("Cookie", ""))
-            if sent and hmac.compare_digest(sent[1], COOKIE):
+        if KEY:
+            if any(map(logged_in, self.tokens_sent())):
                 return True
             if self.command == "GET" and self.path == "/icon.svg":
                 return True
@@ -1402,7 +1435,7 @@ class Page(BaseHTTPRequestHandler):
                 return self.reply({"error": "no such file"}, code=404)
             self.reply(path.read_bytes(), f["type"] or "application/octet-stream", save_as=None if f["type"] else f["name"])  # only pictures open in the page
         elif url.path == "/settings":
-            self.reply({"name": CONFIG["name"], "replies": CONFIG["replies"], "models": [{**{k: m[k] for k in ("name", "url", "model")}, "key": bool(m.get("key"))} for m in CONFIG["models"]]})
+            self.reply({"name": CONFIG["name"], "replies": CONFIG["replies"], "models": [{**{k: m[k] for k in ("name", "url", "model")}, "key": bool(m.get("key"))} for m in CONFIG["models"]], "password": bool(KEY)})
         elif url.path == "/signin":
             ran = {a: login_state(a) for a in SIGN_INS}  # first, so a sign-in that ends meanwhile isn't shown as failed
             self.reply({a: {**s, **ran[a]} for a, s in zip(SIGN_INS, ThreadPoolExecutor().map(status, SIGN_INS))})
@@ -1425,16 +1458,35 @@ class Page(BaseHTTPRequestHandler):
         if not one_try.acquire(timeout=10):
             return self.reply({"error": "Too many tries at once. Wait a moment."}, code=429)
         try:
-            cookie = cookie_for(password)
-            if hmac.compare_digest(cookie, COOKIE):
-                return self.reply({"error": None}, cookie=cookie)
-            time.sleep(1)
+            right = hmac.compare_digest(key_for(password), KEY)
+            if not right:
+                time.sleep(1)
         finally:
             one_try.release()
-        self.reply({"error": "That isn't the password."}, code=403)
+        if not right:
+            return self.reply({"error": "That isn't the password."}, code=403)
+        token = secrets.token_hex(32)
+        with lock:
+            tokens[hashed(token)] = time.time() + LASTS
+            keep_logins()
+        # A proxy in front says the page was opened over https: the browser then never sends this cookie over http. Believing the header
+        # is safe, as it only changes the cookie given to whoever sent it. It has a name of its own, since plain http can't replace a Secure one.
+        https = self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+        name = f"rabble{CONFIG['port']}{'s' if https else ''}"
+        self.reply({"error": None}, cookies=[f"{name}={token}; Path=/; Max-Age={LASTS}; HttpOnly; SameSite=Lax{'; Secure' if https else ''}"])
+
+    def log_out(self, everywhere):
+        with lock:
+            if everywhere:
+                tokens.clear()
+            for token in self.tokens_sent():
+                tokens.pop(hashed(token), None)
+            keep_logins()
+        name = f"rabble{CONFIG['port']}"
+        self.reply({"error": None}, cookies=[f"{name}=; Path=/; Max-Age=0", f"{name}s=; Path=/; Max-Age=0; Secure"])
 
     def do_POST(self):
-        if COOKIE and self.path == "/password":
+        if KEY and self.path == "/password":
             return self.log_in()
         if not self.known():
             return
@@ -1444,6 +1496,8 @@ class Page(BaseHTTPRequestHandler):
         if not 0 <= size <= UPLOAD * 1.4 + 1_000_000:
             return self.reply({"error": f"Too big: one message takes {UPLOAD // 1_000_000} MB of files."}, code=413)
         d = json.loads(self.rfile.read(size) or b"{}")
+        if KEY and self.path == "/logout":
+            return self.log_out(d.get("everywhere"))
         error, c = None, chats.get(d.get("chat"))
         if self.path == "/send":
             c = c or Chat(time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2))

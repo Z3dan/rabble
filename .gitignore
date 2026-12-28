@@ -4,6 +4,7 @@ notes/
 files/
 allowance.json
 login.salt
+logins.json
 rabble.log
 __pycache__/
 *.part
