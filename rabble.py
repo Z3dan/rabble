@@ -69,6 +69,7 @@ if DATA != HERE:
 HIGH = 100_000  # tokens an agent carries in a chat before the page suggests shortening
 DAYS = 30  # how long a deleted chat or note is kept
 UPLOAD = 30_000_000  # bytes of files with one message
+MANY = 100  # files with one message
 AGAIN = 200_000  # characters of a chat that an agent reads again when its session is gone
 INLINE = 60_000  # characters of a text file, for an agent that can't open files itself
 BRIEF = ("You are {me} in a chat room with {name} and {others}. Lines below start with who wrote them. Answer the latest message from {name} "
@@ -386,7 +387,7 @@ def choose(c, a, name, arg):
 
 def command_in(text):
     """'@claude /model sonnet' -> ('model', 'sonnet'). A path such as /home/x is no command."""
-    m = re.match(rf"^(?:\s*@(?:{names()})\b)*\s*`?/([a-zA-Z][\w:-]*)(?:\s+([^`]*))?`?\s*$", text, re.I)
+    m = re.match(rf"^(?:\s*@(?:{names()})\b)*\s*`?/([a-zA-Z][\w:-]*)(?:\s([^`]*))?`?$", text.strip(), re.I)  # one way to match only: else many spaces take hours
     return (m[1], (m[2] or "").strip()) if m else None
 
 
@@ -457,11 +458,18 @@ def picture(data):
             "image/gif" if data.startswith(b"GIF8") else "image/webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None)
 
 
-def keep(c, files):
-    """Save what was attached to a message, in a folder of this chat. The first free name counts, nothing is overwritten."""
+def unpack(files):
+    """What was attached to a message, as (name, bytes) each."""
+    if len(files) > MANY:
+        raise ValueError(f"One message takes {MANY} files at most.")
     ready = [(str(f["name"]), base64.b64decode(f["data"], validate=True)) for f in files]
     if sum(len(data) for _, data in ready) > UPLOAD:
         raise ValueError(f"Too big: one message takes {UPLOAD // 1_000_000} MB of files.")
+    return ready
+
+
+def keep(c, ready):
+    """Save them in a folder of this chat. The first free name counts, nothing is overwritten."""
     kept, folder = [], FILES / c.id
     folder.mkdir(parents=True, exist_ok=True)
     for name, data in ready:
@@ -469,8 +477,13 @@ def keep(c, files):
         stem, end_, n = plain.stem[:80], plain.suffix[:12], 1
         while (folder / (now := f"{stem}{f' {n}' if n > 1 else ''}{end_}")).exists():
             n += 1
-        (folder / now).write_bytes(data)
         kept.append({"name": now, "size": len(data), "type": picture(data)})
+        try:
+            (folder / now).write_bytes(data)
+        except OSError:  # all or nothing: they would belong to no message
+            for f in kept:
+                (folder / f["name"]).unlink(missing_ok=True)
+            raise
     return kept
 
 
@@ -1011,6 +1024,12 @@ def run(c, a, prompt, upto, command=False, seen=()):
 
 
 def send(c, text, to, files=()):
+    try:
+        files = unpack(files)  # before the lock: this takes a while
+    except (KeyError, TypeError, AttributeError, binascii.Error):
+        return "The files did not arrive whole. Send them again."
+    except ValueError as e:
+        return f"The files were not saved. {e}"
     with lock:
         busy = [a for a in to if c.live[a]["state"] != "idle"]
         if busy:
@@ -1030,9 +1049,7 @@ def send(c, text, to, files=()):
                 return "A command takes no files. Send them with a message."
         try:
             kept = {"files": keep(c, files)} if files else {}
-        except (KeyError, TypeError, AttributeError, binascii.Error):
-            return "The files did not arrive whole. Send them again."
-        except (ValueError, OSError) as e:
+        except OSError as e:
             return f"The files were not saved. {e}"
         chats[c.id] = c  # a new chat is kept from its first message on
         c.say("User", text, "command" if command else "message", to=to, **kept)
@@ -1145,16 +1162,28 @@ def stop(c, *who):
                 end(l["proc"])
 
 
+def address(url):
+    """The address of a model server in full, or None if it is none."""
+    url = str(url).strip().rstrip("/")
+    try:
+        u = urlparse(url if "://" in url else "http://" + url)
+        if u.scheme in ("http", "https") and u.hostname and u.port != 0:
+            return u._replace(netloc=u.netloc.rpartition("@")[2], path=u.path or "/v1", query="", fragment="").geturl()
+    except ValueError:
+        pass
+
+
 def clean(d):
-    """A local model as the settings page sends it, checked. A key that was not typed again stays, for the same address only."""
-    url = str(d.get("url", "")).strip().rstrip("/")
-    u = urlparse(url if "://" in url else "http://" + url)
-    if u.scheme not in ("http", "https") or not u.hostname:
+    """A local model as the settings page sends it, checked. A key that was not typed again stays, for the same address only.
+    A key can also be the path of a file, but only when written in config.json: else whoever opens the page could have any file here sent anywhere."""
+    url = address(d.get("url", ""))
+    if not url:
         raise ValueError("Give the address of the model server, such as http://localhost:8080/v1.")
-    url = u._replace(path=u.path or "/v1", query="", fragment="").geturl()
     key = d.get("key")
     if not isinstance(key, str):
-        key = next((m.get("key", "") for m in CONFIG["models"] if m["url"] == url), "")
+        key = next((m["key"] for m in CONFIG["models"] if address(m["url"]) == url), "")
+    elif key.strip().startswith(("/", "~/")):
+        raise ValueError("Type the key itself. The path of a key file only works in config.json.")
     return {"name": str(d.get("name", "")).strip() or "Local", "url": url, "key": key.strip(), "model": str(d.get("model") or "")}
 
 
@@ -1376,7 +1405,19 @@ def policy(page):
     return f"script-src {allowed}; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client):
+        """A connection that broke off is nothing to report, and the rest takes one line: anyone who reaches the port could fill the log otherwise."""
+        e = sys.exception()
+        if not isinstance(e, (ConnectionError, TimeoutError)):
+            print(f"A request failed: {type(e).__name__}: {e}"[:300], flush=True)
+
+
 class Page(BaseHTTPRequestHandler):
+    timeout = 30  # seconds without a byte, then the connection is closed. Else a few that never finish asking would block everyone
+    server_version, sys_version = "Rabble", ""
+    inside = False  # whether known() let this request in. Only then a mistake in it goes to the log
+
     def reply(self, body, kind="application/json", code=200, save_as=None, cookies=()):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
@@ -1389,17 +1430,25 @@ class Page(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", cookie)
         if save_as:
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(save_as)}")
-        self.end_headers()
         try:
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # the page was closed or reloaded meanwhile
+            self.end_headers()
+            for i in range(0, len(body), 65536):  # in pieces: the time limit counts for each write, and a slow line needs longer for all of it
+                self.wfile.write(body[i:i + 65536])
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True  # the page was closed or reloaded meanwhile
 
     def tokens_sent(self):
         return re.findall(rf"(?:^|;)\s*rabble{CONFIG['port']}s?=([0-9a-f]+)", self.headers.get("Cookie", ""))
 
     def known(self):
+        self.inside = self.may_enter()
+        return self.inside
+
+    def may_enter(self):
         """Only answer who has the password. Without one, only under our own names: else a website could point its name at this machine and read along."""
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin") and urlparse(self.path).path not in ("/", "/icon.svg"):
+            self.reply({"error": "Only Rabble's own page can ask for this."}, code=403)  # another site may link here, not start the tools behind /signin
+            return False
         if KEY:
             if any(map(logged_in, self.tokens_sent())):
                 return True
@@ -1416,6 +1465,37 @@ class Page(BaseHTTPRequestHandler):
         self.reply({"error": f"Not opened under a known name. Add {host} to hosts in config.json."}, code=403)
 
     def do_GET(self):
+        self.answer(self.get)
+
+    def do_POST(self):
+        self.answer(self.post)
+
+    def answer(self, what):
+        try:
+            what()
+        except (ConnectionError, TimeoutError):
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:  # nothing the page itself would send
+            if self.inside:
+                print(f"Not understood: {self.command} {self.path[:100]!a}: {type(e).__name__}: {str(e)[:100]!a}", flush=True)
+            self.reply({"error": "Rabble did not understand that request."}, code=400)
+        except OSError as e:
+            print(f"Failed: {self.command} {self.path[:100]!a}: {e}", flush=True)
+            self.reply({"error": f"That did not work: {e.strerror or e}."}, code=500)
+
+    def sent(self, most):
+        """The JSON that came along, or None after refusing it."""
+        if self.headers.get_content_type() != "application/json":  # other sites can't send this without asking first
+            return self.reply({"error": "json only"}, code=415)
+        size = int(self.headers.get("Content-Length", 0))
+        if not 0 <= size <= most:
+            return self.reply({"error": f"Too big: one message takes {UPLOAD // 1_000_000} MB of files."}, code=413)
+        d = json.loads(self.rfile.read(size) or b"{}")
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+        return d
+
+    def get(self):
         if not self.known():
             return
         url = urlparse(self.path)
@@ -1423,8 +1503,10 @@ class Page(BaseHTTPRequestHandler):
         if url.path == "/state":
             with lock:
                 c = chats.get(q.get("chat")) or Chat("")
+                have, now = int(q.get("have") or 0), c.room["messages"]  # the page has the first ones already, if the last of those is the same
+                have = have if 0 < have <= len(now) and now[have - 1]["at"] == float(q.get("last") or 0) else 0
                 everything = sorted(chats.values(), key=lambda x: -x.room["messages"][-1]["at"] if x.room["messages"] else 0)
-                body = json.dumps({"now": time.time(), "chat": c.id, "you": CONFIG["name"], "colours": CONFIG["colours"], "messages": c.room["messages"], "agents": {
+                body = json.dumps({"now": time.time(), "chat": c.id, "you": CONFIG["name"], "colours": CONFIG["colours"], "have": have, "messages": now[have:], "agents": {
                     a: {**{k: l[k] for k in ("state", "since", "text", "steps")}, "size": c.room["size"].get(a), "heavy": heavy(c, a), "allowance": used.get(a), "model": model_of(c, a)["name"], "effort": effort_of(c, a), "local": a not in BUILT_IN}
                     for a, l in ((a, c.live[a]) for a in agents())}, "notes": notes.listing(NOTES / c.id) if c.id else [], "chats": [{"id": x.id, "name": x.name(), "busy": x.busy(),
                     "at": x.room["messages"][-1]["at"] if x.room["messages"] else 0} for x in everything]}).encode()
@@ -1458,10 +1540,10 @@ class Page(BaseHTTPRequestHandler):
 
     def log_in(self):
         """One try at a time, and a wrong one takes a second, so guessing gets nowhere."""
-        size = int(self.headers.get("Content-Length", 0))
-        if self.headers.get_content_type() != "application/json" or not 0 <= size <= 10_000:
-            return self.reply({"error": "json only"}, code=415)
-        password = str(json.loads(self.rfile.read(size) or b"{}").get("password", ""))
+        d = self.sent(10_000)
+        if d is None:
+            return
+        password = str(d.get("password", ""))
         if not one_try.acquire(timeout=10):
             return self.reply({"error": "Too many tries at once. Wait a moment."}, code=429)
         try:
@@ -1492,17 +1574,14 @@ class Page(BaseHTTPRequestHandler):
         name = f"rabble{CONFIG['port']}"
         self.reply({"error": None}, cookies=[f"{name}=; Path=/; Max-Age=0", f"{name}s=; Path=/; Max-Age=0; Secure"])
 
-    def do_POST(self):
+    def post(self):
         if KEY and self.path == "/password":
             return self.log_in()
         if not self.known():
             return
-        if self.headers.get_content_type() != "application/json":  # other sites can't send this without asking first
-            return self.reply({"error": "json only"}, code=415)
-        size = int(self.headers.get("Content-Length", 0))
-        if not 0 <= size <= UPLOAD * 1.4 + 1_000_000:
-            return self.reply({"error": f"Too big: one message takes {UPLOAD // 1_000_000} MB of files."}, code=413)
-        d = json.loads(self.rfile.read(size) or b"{}")
+        d = self.sent(UPLOAD * 1.4 + 1_000_000)
+        if d is None:
+            return
         if KEY and self.path == "/logout":
             return self.log_out(d.get("everywhere"))
         error, c = None, chats.get(d.get("chat"))
@@ -1564,7 +1643,7 @@ if __name__ == "__main__":
     ask_engines()
     sweep()
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # a plain kill ends it like Ctrl+C
-    server = ThreadingHTTPServer((ARGS.listen, CONFIG["port"]), Page)
+    server = Server((ARGS.listen, CONFIG["port"]), Page)
     print(f"Rabble is on http://{'localhost' if ARGS.listen in ('127.0.0.1', '0.0.0.0') else ARGS.listen}:{CONFIG['port']}. The agents may read {FOLDER}. Ctrl+C ends it.", flush=True)
     if Path(FOLDER).resolve() in (DATA, *DATA.parents):
         print("That includes the folder with config.json and all chats. Start it from another folder if you don't want that.", flush=True)

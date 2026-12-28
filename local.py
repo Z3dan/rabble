@@ -3,6 +3,8 @@ import http.client, json, re, socket
 from pathlib import Path
 from urllib.parse import urlparse
 
+MOST = 10_000_000  # bytes of a list of models
+
 
 def connect(m, wait):
     u = urlparse(m["url"])
@@ -20,11 +22,14 @@ def connect(m, wait):
 
 def checked(r):
     if r.status != 200:
-        text = r.read(2000).decode(errors="replace")
+        text = r.read(20_000).decode(errors="replace")
         try:
-            e = json.loads(text)["error"]
+            e = json.loads(text)
+            e = e["error"]
             text = e["message"] if isinstance(e, dict) else str(e)
-        except (ValueError, KeyError, TypeError):
+        except ValueError:  # not JSON. What some other service says there is not for the page
+            raise OSError(f"Something answers there with {r.status}, but not like a model server.") from None
+        except (KeyError, TypeError):
             pass
         raise OSError(f"The model server said {r.status}: {text[:300]}")
     return r
@@ -35,7 +40,10 @@ def models(m):
     c, _, path, head = connect(m, 15)
     try:
         c.request("GET", path + "/models", headers=head)
-        data = json.loads(checked(c.getresponse()).read())["data"]
+        text = checked(c.getresponse()).read(MOST + 1)
+        if len(text) > MOST:
+            raise OSError("The list of models is too long.")
+        data = json.loads(text)["data"]
     finally:
         c.close()
     loaded = lambda x: (x.get("status") or {}).get("value") == "loaded" if isinstance(x.get("status"), dict) else False

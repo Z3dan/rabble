@@ -106,7 +106,7 @@ const p=['gpt',...Object.keys(NAMES),...old.map(n=>n.toLowerCase())].sort((x,y)=
 function drawTo(a){$('#to').replaceChildren(...a.map(n=>{const b=el('button',n,'@'+n);b.type='button';b.onmousedown=e=>e.preventDefault();b.onclick=()=>{const t=to();$('#error').textContent='';pickNames(t.includes(n)?t.filter(x=>x!=n):inOrder([...t,n]));T.focus()};return b}))}
 const inOrder=l=>AGENTS.filter(n=>l.includes(n)),named=m=>NAMES[{gpt:'codex'}[m.toLowerCase()]||m.toLowerCase()]||[],colour=m=>{const l=named(m);return l.length==1?l[0]:OLD[m.toLowerCase()]||''}
 const clock=s=>s<60?Math.floor(s)+' s':Math.floor(s/60)+' min '+Math.floor(s%60)+' s'
-let last=['Claude'],count=-1,first,offline=false,ready=false,drawn={},cur=location.hash.slice(1)||undefined,drafts={},kept={},adding=[],listed=''
+let last=['Claude'],have=[],count=-1,first,offline=false,ready=false,drawn={},cur=location.hash.slice(1)||undefined,drafts={},kept={},adding=[],listed=''
 // Text to page: bold, code, links, lists, headings and code blocks. Everything else stays as written. A link is only ever http, https or mailto:
 // an answer can hold text from anywhere, and javascript: or another program's address would run something
 function inline(p,s){for(const x of s.split(/(`[^`\n]+`|\*\*[^\n]+?\*\*|\[[^\]\n]+\]\((?:https?:\/\/|mailto:)[^\s)]+\))/i)){let m
@@ -164,7 +164,7 @@ function when(t,now){const a=Math.abs(t-now);return(a>72e3?new Date(t*1000).toLo
 const postJSON=(path,body,more)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),...more}).then(r=>r.json())
 async function post(path,body){try{const d=await postJSON(path,body);$('#error').textContent=d.error||'';return d.error?null:d}catch{$('#error').textContent='Not sent: no connection to the room. Your text is still here.';return null}}
 // Chats: the open one is in the address, so a reload or the back button keeps it. '' is a new one, kept from its first message on
-function openChat(id){if(cur!=null){drafts[cur]=T.value;kept[cur]=adding}cur=id;adding=kept[id]||[];drawAdding();if(location.hash.slice(1)!=id)history.pushState(null,'',id?'#'+id:location.pathname+location.search)
+function openChat(id){if(cur!=null){drafts[cur]=T.value;kept[cur]=adding}cur=id;have=[];adding=kept[id]||[];drawAdding();if(location.hash.slice(1)!=id)history.pushState(null,'',id?'#'+id:location.pathname+location.search)
 count=-1;for(const n in drawn)undraw(n);$('#done').replaceChildren();$('#keep').hidden=true;$('#error').textContent='';leave();E=null;note=null;gone=null;notes=[];T.value=drafts[id]||'';ready=false;typed();drawer(false);$('#log').scrollTop=1e9;tick()}
 // The three lines hide or show the list. It lies over the page, so the chat never moves. Room beside the chat: it stays as you left it. Else it closes again on a click
 const narrow=matchMedia('(max-width:1740px)'),shownNow=()=>narrow.matches?$('#nav').classList.contains('show'):!document.body.classList.contains('folded')
@@ -255,7 +255,9 @@ function showNote(n){leave();E=null;note=n;if(n)gone=null;return drawNotes().the
 function openNotes(on){if(!on){leave();E=null;gone=null;undoLine()}N.hidden=!on;$('#notesBtn').setAttribute('aria-expanded',on);if(on){drawnNotes='';drawNotes()}else $('#notesBtn').focus()}
 $('#notesBtn').onclick=()=>openNotes(N.hidden)
 let timer
-async function tick(){clearTimeout(timer);const at=cur;let busy=false;try{const r=await fetch('state?chat='+(cur||''));if(r.status==401)return location.reload();const s=await r.json();if(at!==cur)return
+// Only the messages it doesn't have yet are sent. mine: the ones it had when it asked
+async function tick(){clearTimeout(timer);const at=cur,mine=have;let busy=false;try{const r=await fetch('state?chat='+(cur||'')+(mine.length?'&have='+mine.length+'&last='+mine.at(-1).at:''));if(r.status==401)return location.reload();const s=await r.json();if(at!==cur)return
+have=s.messages=[...mine.slice(0,s.have),...s.messages]
 if(cur===undefined)return openChat(s.chats[0]?.id||'');if(cur&&!s.chat)return openChat('');list(s);const had=AGENTS;setAgents(Object.keys(s.agents));setColours(s.colours);if(had!=AGENTS){paint();last=inOrder(last);if(!count)count=-1}
 const told=$('#error').textContent;if(offline||/ still answering\. Wait/.test(told)&&!Object.keys(s.agents).some(n=>told.includes(n)&&s.agents[n].state!='idle')){offline=false;$('#error').textContent=''}
 const L=$('#log'),end=L.scrollHeight-L.scrollTop-L.clientHeight<90
@@ -344,7 +346,7 @@ const keyNow=()=>key.value||(m.key&&url.value.trim()==m.url?undefined:'')
 const check=async()=>{if(!url.value.trim())return;say.className='step quiet';say.textContent='Checking the server.';let d;try{d=await postJSON('models',{url:url.value,key:keyNow()})}catch{d={error:'No connection to the room.'}}
 say.className='step '+(d.error?'bad':'good');say.textContent=d.error||'Connected, '+d.models.length+(d.models.length==1?' model.':' models.');if(!d.error)fill(d.models)}
 fill([]);url.onchange=key.onchange=check;const two=el('div','two');two.append(labelled('Name',name),labelled('Address',url));const l=el('div','line');l.append(button('Check',check),button('Remove',()=>{c.remove();$('#addOwn').focus()}))
-c.append(two,labelled('Key, or the path of a file with the key',key),labelled('Model',pick),l,say);c.read=()=>({name:name.value,url:url.value,key:keyNow(),model:pick.value,was:m.name});if(m.url)check();return c}
+c.append(two,labelled('Key',key),labelled('Model',pick),l,say);c.read=()=>({name:name.value,url:url.value,key:keyNow(),model:pick.value,was:m.name});if(m.url)check();return c}
 async function openSettings(){drawer(false);$('#setE').textContent='';let d;try{d=await(await fetch('settings')).json()}catch{$('#error').textContent='No connection to the room.';return}$('#me').value=d.name=='the user'?'':d.name;$('#hops').value=d.replies;$('#outs').hidden=!d.password;$('#own').replaceChildren(...d.models.map(ownCard));signShown='';SET.showModal();signs()}
 $('#settings').onclick=openSettings;$('#setX').onclick=()=>SET.close();$('#addOwn').onclick=()=>{const c=ownCard({});$('#own').append(c);c.querySelector('input').focus()}
 const logOut=async everywhere=>{try{await postJSON('logout',{everywhere});location.reload()}catch{$('#setE').textContent='Not logged out: no connection to the room.'}}
