@@ -224,6 +224,8 @@ def ask_claude():
                 return {"commands": commands, "models": models}
     finally:
         timer.cancel()
+        with contextlib.suppress(OSError):  # it ended before it read the question
+            p.stdin.close()
         end(p)
 
 
@@ -243,6 +245,8 @@ def codex_ask(method, wait, **params):
                 return e.get("result")
     finally:
         timer.cancel()
+        with contextlib.suppress(OSError):  # it ended before it read the question
+            p.stdin.close()
         end(p)
 
 
