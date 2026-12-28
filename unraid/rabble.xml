@@ -13,7 +13,7 @@
   <WebUI>http://[IP]:[PORT:8460]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Z3dan/rabble/main/unraid/rabble.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/Z3dan/rabble/main/unraid/rabble.png</Icon>
-  <ExtraParams/>
+  <ExtraParams>--security-opt no-new-privileges:true --memory 6g --log-opt max-size=10m --log-opt max-file=3</ExtraParams>
   <Config Name="Port" Target="8460" Default="8460" Mode="tcp" Description="Where the page opens" Type="Port" Display="always" Required="true" Mask="false">8460</Config>
   <Config Name="Password" Target="RABBLE_PASSWORD" Default="" Mode="" Description="For the page, at least 8 characters. Whoever has it can use your accounts." Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="Data" Target="/data" Default="/mnt/user/appdata/rabble" Mode="rw" Description="Chats, settings, sign-ins and the agents' tools" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/rabble</Config>

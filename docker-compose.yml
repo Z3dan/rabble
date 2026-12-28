@@ -12,3 +12,8 @@ services:
     volumes:
       - ./data:/data  # chats, settings, sign-ins and the tools
       - ./folder:/folder:ro  # what the agents may read
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 6g  # an agent takes 200 to 400 MB
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
