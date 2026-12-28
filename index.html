@@ -75,6 +75,7 @@ button{font:inherit;font-size:15px;color:var(--text);background:none;border:1px 
 #done .copy{display:flex;align-items:center;gap:6px;width:fit-content;min-height:36px;padding:0 9px;border:0;margin:2px 0 -12px -9px;color:var(--quiet);font-size:14px}#done .copy:hover{background:var(--up);color:var(--text)}#done>.copy{margin:-26px -9px 10px auto}@media(hover:hover){#done .copy:not(:focus-visible){opacity:0}#done article:hover .copy,#done .me:hover+.copy,#done .copy:hover{opacity:1}}@media(pointer:coarse){#done .copy{min-height:44px}}
 #keep{margin:-10px 0 0 -10px}#keep button{border:0;padding:0 10px;font-size:14px;color:var(--quiet)}#keep button:hover{background:var(--up);color:var(--text)}
 #error{color:var(--bad);margin:0 0 8px}#error:empty{display:none}
+#locked{padding:20px}#locked::backdrop{background:var(--bg)}#lockE:empty{display:none}
 </style><style id="colours"></style>
 <button id="open" aria-label="Chat list" title="Hide or show the chat list" aria-expanded="false" aria-controls="nav"><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
 <header><div id="sizes"></div><button id="notesBtn" aria-expanded="false" aria-controls="notes" aria-label="Notes"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2.5h7l3.5 3.5v11.5h-10.5zM8 9h5M8 12.5h5"/></svg><span></span></button></header>
@@ -86,14 +87,16 @@ button{font:inherit;font-size:15px;color:var(--text);background:none;border:1px 
 <div class="box"><div id="add" class="files" role="group" aria-label="Files to send"></div><div class="type"><div id="paint" aria-hidden="true"></div><textarea id="text" rows="1" spellcheck="false" aria-label="Message" placeholder="Message, @ picks who answers, / shows commands"></textarea></div>
 <div class="row"><button id="clip" type="button" aria-label="Add pictures or files" title="Add pictures or files"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button><input id="pick" type="file" multiple hidden><div id="to" role="group" aria-label="Who answers"></div><button id="stopAll" type="button" hidden>Stop all</button><button id="send">Send</button></div></div></form></div></div>
 <dialog id="set" aria-labelledby="setT"><form id="sf"><div class="nhead"><h2 id="setT">Settings</h2><button type="button" id="setX" aria-label="Close settings"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button></div>
-<div class="sbody"><section><h3>Sign-ins</h3><p class="quiet">The tools’ own sign-ins. In Docker they are Rabble’s alone, else the whole machine shares them.</p><div id="signs"><p class="quiet">Checking the sign-ins.</p></div></section>
+<div class="sbody"><section><h3>Sign-ins</h3><p class="quiet">The tools’ own sign-ins. In Docker they are Rabble’s alone, else the whole machine shares them.</p><button type="button" id="refreshSigns">Refresh sign-in status</button><div id="signs"><p class="quiet">Checking the sign-ins.</p></div></section>
 <section><h3>Local models</h3><p class="quiet">Any server with an OpenAI-style address: llama.cpp, Ollama, LM Studio, vLLM. It answers to @local, or another name you give it. Servers with the same name count as one: whichever is running answers.</p><div id="own"></div><button type="button" id="addOwn">Add a local model</button></section>
 <section><h3>You</h3><label>Your name and what agents call you<input id="me" maxlength="40" autocomplete="off"></label></section>
 <section><h3>Agents among themselves</h3><label>Replies to each other before they wait for you<input id="hops" type="number" min="1" max="50" required></label></section>
 <section id="outs" hidden><h3>Page password</h3><p class="quiet">A login lasts 90 days. Logging out here leaves the tools signed in.</p><div class="line"><button type="button" id="out">Log out</button><button type="button" id="outAll">Log out everywhere</button></div></section></div>
 <div class="sfoot"><p id="setE" role="alert"></p><button id="setS">Save</button></div></form></dialog>
+<dialog id="locked" aria-label="Session ended"><p>Your session ended. This tab still holds your unsent work.</p><p><a href="./" target="_blank" rel="noopener" autofocus>Sign in in another tab</a>, then come back here.</p><p id="lockE" role="alert"></p></dialog>
 <script>
 const $=s=>document.querySelector(s),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+const LOCKED=$('#locked');LOCKED.oncancel=e=>e.preventDefault()
 let AGENTS=[],NAMES={},AT,NAMED,CMD,START
 const MORE=['#a8d8a0','#d6b3f2','#efd07a','#f2a7c3']
 function setAgents(a){if(AT&&a.join()==AGENTS.join())return;AGENTS=a;NAMES={};for(const n of a)NAMES[n.toLowerCase()]=[n];for(const x of['all','everyone','both'])NAMES[x]=a
@@ -203,6 +206,7 @@ document.addEventListener('click',e=>{if(armed&&e.target.closest?.('[data-bin]')
 function small(label,path,fn){const b=el('button');b.type='button';b.setAttribute('aria-label',label);b.title=label;b.innerHTML=icon(path);b.onclick=fn;return b}
 // Typing in a note saves by itself. E is the note being typed in, base the text the server and this page agree on
 let E=null
+const pendingNotes=new Set
 const region=(x,y)=>{let a=0,n=Math.min(x.length,y.length);while(a<n&&x[a]==y[a])a++;let z=0;while(z<n-a&&x[x.length-1-z]==y[y.length-1-z])z++;return[a,x.length-z,y.slice(a,y.length-z)]}
 // Both changed the same text: put both changes in, or null when they changed the same spot
 function merge(base,mine,theirs,at){if(mine==base){const[c,d,y]=region(base,theirs);return[theirs,at>=d?at+y.length-(d-c):Math.min(at,c+y.length)]}if(mine==theirs)return[mine,at]
@@ -216,16 +220,16 @@ function noteSay(t,bad){SAY.textContent=t;SAY.className=bad?'bad':''}
 async function putNote(e,name,text,base){const d=await postJSON('note',{chat:e.chat,name,text,base},{keepalive:text.length<20000});if(d.error)throw d.error;return d.now}
 // Under a name of its own, the first one that is free
 async function keepAs(e,what,text){const own=e.name.replace(/\.md$/i,'').slice(0,50)+' - '+what+' version '+new Date().toTimeString().slice(0,8).replace(/:/g,'');for(let i=1;;i++){const name=own+(i>1?' '+i:'')+'.md',now=await putNote(e,name,text,null);if(now==null||now==text)return name}}
-async function saveNote(e){clearTimeout(e.timer);e.timer=0;if(e.busy)return e.busy.then(()=>saveNote(e));let done;e.busy=new Promise(f=>done=f);const say=(t,b)=>{if(E==e)noteSay(t,b)}
+async function saveNote(e){clearTimeout(e.timer);e.timer=0;if(e.box.value!=e.base)pendingNotes.add(e);if(LOCKED.open)return;if(e.busy)return e.busy.then(()=>saveNote(e));let done;e.busy=new Promise(f=>done=f);const say=(t,b)=>{if(E==e)noteSay(t,b)}
 try{for(;;){const text=e.box.value,now=await putNote(e,e.name,text,e.base);if(now==null){e.base=text;if(e.box.value==text){say('Saved');break}continue}
 const box=e.box,m=merge(e.base,box.value,now,box.selectionStart);if(!m){const other=await keepAs(e,'other',now);e.base=now;e.told='An agent changed the same spot. Its version is kept as '+other+'.';continue}
 const top=$('#nbody').scrollTop,inside=box.scrollTop;e.base=now;if(box.value!=m[0]){box.value=m[0];if(document.activeElement==box)box.setSelectionRange(m[1],m[1]);box.scrollTop=inside;$('#nbody').scrollTop=top}}if(e.told)say(e.told)}
 catch(x){if(/renamed or deleted/.test(x)&&!e.lost){e.lost=true;const text=e.box.value;try{const own=await keepAs(e,'my',text);if(e.chat==cur){notes.push({name:own,at:0});if(note==e.name)note=own}e.name=own;e.base=text;e.lost=false;e.told='This note was renamed or deleted meanwhile. Your text is kept as '+own+'.';return say(e.told)}catch(y){x=y}}
 say(typeof x=='string'?'Not saved: '+x:'Not saved yet: no connection to the room. Trying again.',true);if(typeof x!='string')e.timer=setTimeout(()=>saveNote(e),2000)}
-finally{e.busy=null;done()}}
+finally{e.busy=null;if(e.box.value==e.base)pendingNotes.delete(e);done()}}
 function typeIn(text){const box=el('textarea');box.value=text;box.spellcheck=false;box.setAttribute('aria-label','Text of '+note);const e=E={chat:cur,name:note,base:text,box,timer:0,busy:null};
-box.oninput=()=>{e.told='';e.timer||=setTimeout(()=>saveNote(e),500)};box.onkeydown=k=>{if(k.key=='Escape'){k.stopPropagation();box.blur();$('#nbody .body')?.focus()}}
-box.onblur=()=>{if(E==e&&document.hasFocus())leave()};$('#nbody').replaceChildren(box);box.focus();box.setSelectionRange(0,0);noteSay('Saves as you type')}
+box.oninput=()=>{e.told='';pendingNotes.add(e);e.timer||=setTimeout(()=>saveNote(e),500)};box.onkeydown=k=>{if(k.key=='Escape'){k.stopPropagation();box.blur();$('#nbody .body')?.focus()}}
+box.onblur=()=>{if(E==e&&!LOCKED.open&&document.hasFocus())leave()};$('#nbody').replaceChildren(box);box.focus();box.setSelectionRange(0,0);noteSay('Saves as you type')}
 // Done typing: save what is left and show the note as it reads
 function leave(){const e=E;if(!e)return;const text=e.box.value;if(text!=e.base||e.busy)saveNote(e);if(e.box.isConnected)$('#nbody').replaceChildren(readable(text));E=e.timer||e.busy?e:null;const over=()=>{if(E==e){if(e.timer||e.busy)return setTimeout(over,100);E=null;drawnNotes='';drawNotes()}};over()}
 function readable(text){const d=md(text);d.text=text;d.tabIndex=0;d.title='Double-click to edit';ticks(d,note);d.setAttribute('aria-label',note+', press Enter to edit');const go=()=>typeIn(E?E.box.value:d.text);d.onclick=k=>{if(!k.target.closest('a,label'))twice(k,go)};d.onkeydown=k=>{if(k.key=='Enter'&&k.target==d){k.preventDefault();go()}};return d}
@@ -234,7 +238,8 @@ function ticks(d,name){let saved=d.text;const at=cur;d.querySelectorAll('.tick i
 try{while(d.text!=saved){const mine=d.text,now=await putNote({chat:at},name,mine,saved);if(now==null){saved=mine;continue}const m=merge(saved,d.text,now,0);saved=now;redraw=true;if(m)d.text=m[0];else{d.text=now;say='An agent changed the same spot. Tick it again if needed.'}}}
 catch(x){say='Not saved: '+(typeof x=='string'?x:'no connection to the room.');bad=redraw=true;d.text=saved}
 d.busy=false;if(!d.isConnected)return;if(redraw)d.replaceWith(readable(d.text));noteSay(say,bad)}})}
-addEventListener('pagehide',()=>{if(E&&E.box.value!=E.base)putNote(E,E.name,E.box.value,E.base).catch(()=>{})})
+addEventListener('beforeunload',e=>{if([...pendingNotes].some(n=>n.busy||n.box.value!=n.base)){e.preventDefault();e.returnValue=''}})
+addEventListener('pagehide',()=>{if(!LOCKED.open)for(const e of pendingNotes)if(e.box.value!=e.base)putNote(e,e.name,e.box.value,e.base).catch(()=>{})})
 // Delete moves a note away, Undo brings it back. Undo stays until the notes are closed or another chat opens
 async function settle(n){const e=E&&E.name==n?E:null;if(e){await saveNote(e);clearTimeout(e.timer);e.timer=0;if(E==e)E=null}}
 async function dropNote(n){const at=cur;await settle(n)
@@ -256,7 +261,8 @@ function openNotes(on){if(!on){leave();E=null;gone=null;undoLine()}N.hidden=!on;
 $('#notesBtn').onclick=()=>openNotes(N.hidden)
 let timer
 // Only the messages it doesn't have yet are sent. mine: the ones it had when it asked
-async function tick(){clearTimeout(timer);const at=cur,mine=have;let busy=false;try{const r=await fetch('state?chat='+(cur||'')+(mine.length?'&have='+mine.length+'&last='+mine.at(-1).at:''));if(r.status==401)return location.reload();const s=await r.json();if(at!==cur)return
+async function tick(){clearTimeout(timer);const at=cur,mine=have;let busy=false;try{const r=await fetch('state?chat='+(cur||'')+(mine.length?'&have='+mine.length+'&last='+mine.at(-1).at:''));if(r.status==401){if(!LOCKED.open){LOCKED.showModal();$('#set').close()}clearTimeout(timer);timer=setTimeout(tick,3000);return}const s=await r.json();if(at!==cur)return
+if(r.ok&&LOCKED.open){LOCKED.close();for(const e of pendingNotes)saveNote(e)}
 have=s.messages=[...mine.slice(0,s.have),...s.messages]
 if(cur===undefined)return openChat(s.chats[0]?.id||'');if(cur&&!s.chat)return openChat('');list(s);const had=AGENTS;setAgents(Object.keys(s.agents));setColours(s.colours);if(had!=AGENTS){paint();last=inOrder(last);if(!count)count=-1}
 const told=$('#error').textContent;if(offline||/ still answering\. Wait/.test(told)&&!Object.keys(s.agents).some(n=>told.includes(n)&&s.agents[n].state!='idle')){offline=false;$('#error').textContent=''}
@@ -313,49 +319,53 @@ if((e.key=='ArrowLeft'||e.key=='ArrowRight')&&c==T.selectionEnd&&!e.shiftKey&&!e
 if(!M.hidden){if(e.key=='ArrowDown'||e.key=='ArrowUp'){e.preventDefault();pick=(pick+(e.key=='ArrowDown'?1:found.length-1))%found.length;return menu()}
 if(e.key=='Enter'||e.key=='Tab'){e.preventDefault();return put(found[pick])}if(e.key=='Escape'){M.hidden=true;return}}
 if(e.key=='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#f').requestSubmit()}}
-let sending=false
+let sending=false,readingFiles=0
 // Files wait here until the message is sent. Pick them, paste them or drop them on the page
 function drawAdding(){$('#add').replaceChildren(...adding.map(f=>{const d=el('div','file'+(/^data:image\/(png|jpeg|gif|webp)/.test(f.url)?' pic':'')),x=small('Remove '+f.name,'M5 5l10 10M15 5L5 15',()=>{adding=adding.filter(y=>y!=f);drawAdding();T.focus()})
 if(d.classList.contains('pic')){const i=el('img');i.src=f.url;i.alt='';d.append(i)}d.append(about(f),x);return d}))}
-async function addFiles(l){const at=cur,say=t=>$('#error').textContent=t;say('');for(const f of l){if([...adding,f].reduce((n,x)=>n+x.size,0)>3e7){say(f.name+' was not added: one message takes 30 MB of files.');continue}
-const url=await new Promise(done=>{const r=new FileReader;r.onloadend=()=>done(r.result);r.readAsDataURL(f)});if(at!==cur)return;if(url==null){say(f.name+' could not be read. A folder can\'t be added.');continue}
-adding=[...adding,{name:f.name||'picture.png',size:f.size,url}];drawAdding()}if(matchMedia('(pointer:fine)').matches)T.focus()}
+async function addFiles(l){const at=cur,say=t=>$('#error').textContent=t,fits=f=>{if(adding.length<100&&adding.reduce((n,x)=>n+x.size,0)+f.size<=3e7)return true;say(f.name+' was not added: one message takes at most 100 files and 30 MB.');return false}
+readingFiles++;$('#send').disabled=true
+try{say('');for(const f of l){if(!fits(f))continue
+const url=await new Promise(done=>{const r=new FileReader;r.onloadend=()=>done(r.result);r.readAsDataURL(f)});if(at!==cur)return;if(url==null){say(f.name+' could not be read. A folder can\'t be added.');continue}if(!fits(f))continue
+adding=[...adding,{name:f.name||'picture.png',size:f.size,url}];drawAdding()}if(!LOCKED.open&&matchMedia('(pointer:fine)').matches)T.focus()}
+finally{if(!--readingFiles)$('#send').disabled=false}}
 $('#stopAll').onclick=()=>post('stop',{chat:cur,all:true})
 $('#clip').onclick=()=>$('#pick').click();$('#pick').onchange=e=>{const l=[...e.target.files];e.target.value='';addFiles(l)}
 T.onpaste=e=>{const l=[...e.clipboardData.files];if(l.length&&!e.clipboardData.getData('text/plain')){e.preventDefault();addFiles(l)}}
-const drops=e=>e.dataTransfer?.types.includes('Files')&&!SET.open
+const drops=e=>e.dataTransfer?.types.includes('Files')&&!SET.open&&!LOCKED.open
 document.addEventListener('dragover',e=>{if(drops(e)){e.preventDefault();$('#f').classList.add('drop')}});document.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('#f').classList.remove('drop')})
 document.addEventListener('drop',e=>{$('#f').classList.remove('drop');if(drops(e)){e.preventDefault();addFiles([...e.dataTransfer.files])}})
-$('#f').onsubmit=async e=>{e.preventDefault();if(sending)return;if(!to().length){$('#error').textContent='Pick who answers first: write @ and a name, or press one.';return}if(!T.value.replace(AT,'').trim()&&!adding.length){$('#error').textContent='Write a message first.';return}sending=true;const v=T.value,names=to(),from=cur,sent=adding;if(sent.length)$('#send').textContent='Sending';const d=await post('send',{chat:cur,text:v,to:names,files:sent.map(f=>({name:f.name,data:f.url.slice(f.url.indexOf(',')+1)}))});$('#send').textContent='Send';if(d&&from===cur){if(!cur){cur=d.chat;history.replaceState(null,'','#'+cur);delete drafts[''];delete kept['']}adding=adding.filter(f=>!sent.includes(f));drawAdding();if(T.value==v){T.value='';pickNames(names)}$('#log').scrollTop=1e9;tick()}sending=false}
+$('#f').onsubmit=async e=>{e.preventDefault();if(sending||readingFiles||LOCKED.open)return;if(!to().length){$('#error').textContent='Pick who answers first: write @ and a name, or press one.';return}if(!T.value.replace(AT,'').trim()&&!adding.length){$('#error').textContent='Write a message first.';return}sending=true;const v=T.value,names=to(),from=cur,sent=adding;if(sent.length)$('#send').textContent='Sending';const d=await post('send',{chat:cur,text:v,to:names,files:sent.map(f=>({name:f.name,data:f.url.slice(f.url.indexOf(',')+1)}))});$('#send').textContent='Send';if(d&&from===cur){if(!cur){cur=d.chat;history.replaceState(null,'','#'+cur);delete drafts[''];delete kept['']}adding=adding.filter(f=>!sent.includes(f));drawAdding();if(T.value==v){T.value='';pickNames(names)}$('#log').scrollTop=1e9;tick()}sending=false}
 // Settings: sign-ins run each tool's own sign-in and count straight away, the rest counts after Save
 const SET=$('#set'),labelled=(t,i)=>{const l=el('label','',t);l.append(i);return l},input=(v,ph)=>{const i=el('input');i.value=v||'';i.placeholder=ph||'';i.autocomplete='off';i.spellcheck=false;return i},button=(t,fn)=>{const b=el('button','',t);b.type='button';b.onclick=fn;return b}
 $('#keep').append(button('Save transcript',()=>{const a=el('a');a.href=URL.createObjectURL(new Blob([transcript()],{type:'text/markdown'}));a.download=(said.name.replace(/[^\p{L}\p{N}_-]+/gu,' ').trim().slice(0,60).trim()||'chat')+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e4)}))
 let signTimer,signShown=''
 async function signs(){clearTimeout(signTimer);if(!SET.open)return;let going=false;try{const d=await(await fetch('signin')).json();going=Object.values(d).some(x=>x.login?.running);const k=JSON.stringify(d);if(k!=signShown){signShown=k;$('#signs').replaceChildren(...Object.entries(d).map(signCard))}}catch{if(!signShown)$('#signs').replaceChildren(el('p','quiet','The sign-ins could not be checked.'))}clearTimeout(signTimer);if(going)signTimer=setTimeout(signs,1500)}
 async function login(body){await post('login',body);$('#setE').textContent=$('#error').textContent;signShown='';setTimeout(signs,600)}
-function signCard([n,x]){const c=el('div','card'),l=el('div','line'),t=el('span'),g=x.login;t.append(el('b','at '+n,n),el('small','',!x.installed?'Not installed on this machine':x.in==null?'Could not be checked':x.in?'Signed in'+(x.how?' ('+x.how+')':''):'Not signed in'));l.append(t);c.append(l)
+function signCard([n,x]){const c=el('div','card'),l=el('div','line'),t=el('span'),g=x.login;t.append(el('b','at '+n,n),el('small','',!x.installed?'Not installed on this machine (on first Docker start, it may still be downloading)':x.in==null?'Could not be checked':x.in?'Signed in'+(x.how?' ('+x.how+')':''):'Not signed in'));l.append(t);c.append(l)
 if(!x.installed)return c;if(!g?.running){if(x.in){let sure=0;const say=el('p','step quiet'),o=button('Sign out',()=>{if(sure){clearTimeout(sure);o.disabled=true;return login({agent:n,out:true}).then(tick)}o.classList.add('sure');o.textContent='Press again';say.textContent='Anything else here that uses this '+n+' sign-in gets signed out too.';c.append(say);sure=setTimeout(()=>{sure=0;o.classList.remove('sure');o.textContent='Sign out';say.remove()},6000)});l.append(o)}l.append(button(x.in?'Sign in again':'Sign in',()=>login({agent:n})));if(g?.ok&&x.in){const p=el('p','step good','Sign-in successful');p.setAttribute('role','status');c.append(p)}else if(g)c.append(el('p','step bad','The sign-in did not finish. '+(g.said||'')));return c}
 l.append(button('Cancel',()=>login({agent:n,stop:true})));if(g.checking){const w=el('p','step quiet wait');w.setAttribute('role','status');w.append(el('i'),'Checking the code');c.append(w);return c}
 if(!g.link){c.append(el('p','step quiet','Asking '+n+' for its sign-in link.'));return c}
 const p=el('p','step','1. '),a=el('a','','Open the sign-in page');a.href=g.link;a.target='_blank';a.rel='noreferrer';p.append(a,' and sign in to your account.');c.append(p)
 if(n=='Codex'){if(g.code){const q=el('p','step','2. Enter this code there: ');q.append(el('span','key',g.code));c.append(q,el('p','step quiet','This changes to "Signed in" by itself.'))}return c}
 const i=input('','Code from that page'),b=el('div','line'),w=el('span');w.append(i);i.setAttribute('aria-label','Code from the sign-in page');const finish=()=>{if(!i.value.trim())return;login({agent:n,code:i.value});c.replaceWith(signCard([n,{...x,login:{...g,checking:true}}]))};i.onkeydown=e=>{if(e.key=='Enter'){e.preventDefault();finish()}};b.append(w,button('Finish',finish));c.append(el('p','step','2. Paste the code it gives you:'),b);return c}
-function ownCard(m){const c=el('div','card own'),name=input(m.name||'Local','Local'),url=input(m.url,'http://localhost:8080/v1'),key=input('',m.key?'Saved. Leave empty to keep it':'Only if the server needs one'),pick=el('select'),say=el('p','step quiet');key.type='password';key.autocomplete='new-password';
+function ownCard(m,saved){const c=el('div','card own'),name=input(m.name||'Local','Local'),url=input(m.url,'http://localhost:8080/v1'),key=input('',m.key?'Saved. Leave empty to keep it':'Only if the server needs one'),pick=el('select'),say=el('p','step quiet');key.type='password';key.autocomplete='new-password';
 const fill=l=>{const v=pick.value||m.model||'';pick.replaceChildren(new Option('Whichever is loaded',''),...l.map(x=>new Option(x.id+(x.loaded?' (loaded)':''),x.id)));if(v&&!l.some(x=>x.id==v))pick.append(new Option(v,v));pick.value=v}
 const keyNow=()=>key.value||(m.key&&url.value.trim()==m.url?undefined:'')
-const check=async()=>{if(!url.value.trim())return;say.className='step quiet';say.textContent='Checking the server.';let d;try{d=await postJSON('models',{url:url.value,key:keyNow()})}catch{d={error:'No connection to the room.'}}
+const check=async()=>{if(!url.value.trim())return;say.className='step quiet';say.textContent='Checking the server.';let d;try{d=await postJSON('models',{url:url.value,key:keyNow(),saved})}catch{d={error:'No connection to the room.'}}
 say.className='step '+(d.error?'bad':'good');say.textContent=d.error||'Connected, '+d.models.length+(d.models.length==1?' model.':' models.');if(!d.error)fill(d.models)}
 fill([]);url.onchange=key.onchange=check;const two=el('div','two');two.append(labelled('Name',name),labelled('Address',url));const l=el('div','line');l.append(button('Check',check),button('Remove',()=>{c.remove();$('#addOwn').focus()}))
-c.append(two,labelled('Key',key),labelled('Model',pick),l,say);c.read=()=>({name:name.value,url:url.value,key:keyNow(),model:pick.value,was:m.name});if(m.url)check();return c}
-async function openSettings(){drawer(false);$('#setE').textContent='';let d;try{d=await(await fetch('settings')).json()}catch{$('#error').textContent='No connection to the room.';return}$('#me').value=d.name=='the user'?'':d.name;$('#hops').value=d.replies;$('#outs').hidden=!d.password;$('#own').replaceChildren(...d.models.map(ownCard));signShown='';SET.showModal();signs()}
+c.append(two,labelled('Key',key),labelled('Model',pick),l,say);c.read=()=>({name:name.value,url:url.value,key:keyNow(),model:pick.value,was:m.name,saved});if(m.url)check();return c}
+async function openSettings(){drawer(false);$('#setE').textContent='';let d;try{const r=await fetch('settings');if(r.status==401)return tick();if(!r.ok)throw Error();d=await r.json()}catch{$('#error').textContent='No connection to the room.';return}if(LOCKED.open)return;$('#me').value=d.name=='the user'?'':d.name;$('#hops').value=d.replies;$('#outs').hidden=!d.password;$('#own').replaceChildren(...d.models.map((m,i)=>ownCard(m,[d.model_revision,i])));signShown='';SET.showModal();signs()}
+$('#refreshSigns').onclick=signs
 $('#settings').onclick=openSettings;$('#setX').onclick=()=>SET.close();$('#addOwn').onclick=()=>{const c=ownCard({});$('#own').append(c);c.querySelector('input').focus()}
-const logOut=async everywhere=>{try{const d=await postJSON('logout',{everywhere});if(d.error)try{sessionStorage.said=d.error}catch{}location.reload()}catch{$('#setE').textContent='Not logged out: no connection to the room.'}}
+const logOut=async everywhere=>{try{const d=await postJSON('logout',{everywhere});if(d.error){$('#setE').textContent=$('#lockE').textContent=d.error;try{sessionStorage.said=d.error}catch{}}location.reload()}catch{$('#setE').textContent='Not logged out: no connection to the room.'}}
 $('#out').onclick=()=>logOut(false);$('#outAll').onclick=()=>logOut(true)
 SET.onclose=()=>{clearTimeout(signTimer);T.focus()}
 $('#sf').onsubmit=async e=>{e.preventDefault();const d=await post('settings',{name:$('#me').value,replies:$('#hops').value,models:[...$('#own').children].map(c=>c.read())});$('#setE').textContent=d?'':$('#error').textContent;$('#error').textContent='';if(d){SET.close();offers={};asked=0;tick()}}
 $('#new').onclick=()=>{undoChat();openChat('');T.focus()}
 $('#open').onclick=()=>narrow.matches?drawer(!shownNow()):fold(shownNow())
-document.addEventListener('click',e=>{if(!e.target.closest('#nav,#open,#set'))drawer(false)});document.addEventListener('keydown',e=>{if(e.key=='Escape'&&!SET.open){drawer(false);if(!N.hidden&&(N.contains(document.activeElement)||narrow.matches&&M.hidden))openNotes(false);if(document.activeElement?.dataset?.use)document.activeElement.blur()}})
-onpopstate=()=>openChat(location.hash.slice(1))
+document.addEventListener('click',e=>{if(!e.target.closest('#nav,#open,#set'))drawer(false)});document.addEventListener('keydown',e=>{if(e.key=='Escape'&&!SET.open&&!LOCKED.open){drawer(false);if(!N.hidden&&(N.contains(document.activeElement)||narrow.matches&&M.hidden))openNotes(false);if(document.activeElement?.dataset?.use)document.activeElement.blur()}})
+onpopstate=()=>{if(LOCKED.open)history.replaceState(null,'',cur?'#'+cur:location.pathname+location.search);else openChat(location.hash.slice(1))}
 T.focus();tick()
 </script></html>

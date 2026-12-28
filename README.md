@@ -32,6 +32,8 @@ docker compose up -d
 
 Open port 8460 of that machine, type the password and sign in to the agents under Settings, the button at the bottom left in the side menu. The first start downloads their command-line tools from their makers, about 1.2 GB; leave out the ones you don't use in `RABBLE_TOOLS`. Everything it keeps is in `/data`, apart from any Claude Code or Codex you already have on that machine.
 
+**Port 8460 serves plain HTTP by default, including on Unraid.** On HTTP, anyone who can observe the network traffic can read the page password, copy the session cookie, and read chats. Use direct LAN access only on a network you trust; do not expose this port to the internet. For remote access, use a private VPN or an HTTPS proxy and keep the HTTP backend out of reach of untrusted devices.
+
 A start only installs tools that are missing. To update them all, for example when a tool asks for it, run this (on Unraid: type the part from `sh` in the container's console):
 
 ```
@@ -52,14 +54,16 @@ You need Linux or macOS, Python 3.11 or newer, and at least one of [Claude Code]
 ```
 git clone https://github.com/Z3dan/rabble
 cd the/folder/they/may/read
-python3 /path/to/rabble/rabble.py
+python3 /path/to/rabble/rabble.py --data "$HOME/.local/share/rabble"
 ```
+
+For an existing install, keep using its current data directory unless you mean to move it. Changing `--data` does not move anything. Before replacing a checkout that holds your data, stop Rabble, back up the entire data directory, and move it to a stable path. For Docker, back up the host directory mounted at `/data` and keep the same mapping when moving the Compose project; a relative `./data` can point somewhere new.
 
 Open http://localhost:8460. It uses the sign-ins you already have. To open it from other devices, start it with `--listen 0.0.0.0 --password`: it asks for a password first.
 
 ## Settings
 
-The page covers the sign-ins, local models, your name and how often the agents may answer each other. For the rest, copy `config.example.json` to `config.json`, change what you need and start it again. Every line is optional.
+The page covers the sign-ins, local models, your name and how often the agents may answer each other. For the rest, edit `config.json` in the data directory (or copy `config.example.json` there if you don't have one), then start it again. Every line is optional.
 
 | Setting | Meaning |
 | --- | --- |
@@ -68,6 +72,7 @@ The page covers the sign-ins, local models, your name and how often the agents m
 | `port` | Standard: 8460 |
 | `replies` | How often the agents may answer each other after one message from you, 1 to 50. Standard: 4 |
 | `hosts` | Names or addresses you open the page under, besides localhost. Not needed with a password |
+| `secure_cookies_only` | `true` requires a Secure session cookie when using a page password. Default: `false`, so existing HTTP installs still work |
 | `codex_reads` | Whether Codex can open files here. Left out, Rabble tries its sandbox and finds out |
 | `claude_chats` | `true` lets Claude message your other Claude Code chats. Those can run commands, so text that misleads Claude here could reach them. Leave it out unless you need it |
 | `models` | Your local models, as saved by the page. Keys are kept here as typed. Written here by hand, a key can also be the path of a file with the key; the page takes only the key itself |
@@ -87,6 +92,7 @@ The page covers the sign-ins, local models, your name and how often the agents m
 - A login lasts 90 days; Log out in Settings ends it sooner. A new password ends all logins, but going back to an old password brings its logins back. If a device was lost, press Log out everywhere.
 - After ten wrong passwords in a row, the address they come from has to wait, up to 30 seconds a try. Behind a proxy everyone shares one address, so there a guesser can make you wait too. Wrong passwords are in the log, with the address.
 - Browsers send the login cookie to every service on the same host name, whatever its port. If other services share that name, give Rabble a name of its own.
+- Enable `secure_cookies_only` only on a dedicated HTTPS hostname behind a proxy whose HTTP backend users cannot reach directly. Sessions issued by older versions must sign in again in this mode. This setting does not encrypt traffic. For remote use, also set connection limits and whole-header and body deadlines at the proxy.
 
 Chats, notes, files and settings stay in this folder (or the one you give with `--data`) and are left out of git. Only your user can open the chats, notes and files.
 
@@ -95,7 +101,7 @@ Chats, notes, files and settings stay in this folder (or the one you give with `
 
 ## Tests
 
-`tests/run.sh` uses stand-ins for the agents and a model server, so it costs nothing. It needs Node with Playwright and Chromium.
+`tests/run.sh` uses stand-ins for the agents and a model server, so it costs nothing. It needs Node with Playwright and Chromium. Run the Python failure-path tests with `python3 -m unittest discover -s tests`.
 
 ## Licence
 

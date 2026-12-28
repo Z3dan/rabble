@@ -6,12 +6,18 @@ from urllib.parse import urlparse
 MOST = 10_000_000  # bytes of a list of models
 
 
-def connect(m, wait):
+class ModelCheckError(OSError):
+    """A message of our own, safe to show in Settings."""
+
+
+def connect(m, wait, *, checking=False):
     u = urlparse(m["url"])
     c = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port, timeout=5)
     try:
         c.connect()
     except OSError as e:
+        if checking:
+            raise ModelCheckError("No connection to the model server. Is it running?") from None
         raise OSError(f"No connection to {u.netloc} ({e.strerror or e}). Is the model server running?") from None
     c.sock.settimeout(wait)
     key = m.get("key") or ""
@@ -35,19 +41,41 @@ def checked(r):
     return r
 
 
-def models(m):
+def model_status(r):
+    """Use the error reply to tell what answered, but not what it said."""
+    if r.status == 200:
+        return r
+    try:
+        d = json.loads(r.read(20_000))
+    except ValueError:
+        d = None
+    if not isinstance(d, dict) or "error" not in d:
+        raise ModelCheckError(f"Something answers there with status {r.status}, but not like a model server.")
+    if r.status in (401, 403):
+        raise ModelCheckError(f"The model server said {r.status}: it did not accept the key.")
+    raise ModelCheckError(f"The model server said {r.status}.")
+
+
+def models(m, *, checking=False):
     """What the server offers, the one that is loaded first (llama.cpp says which)."""
-    c, _, path, head = connect(m, 15)
+    c, _, path, head = connect(m, 15, checking=checking)
     try:
         c.request("GET", path + "/models", headers=head)
-        text = checked(c.getresponse()).read(MOST + 1)
+        r = c.getresponse()
+        text = (model_status(r) if checking else checked(r)).read(MOST + 1)
         if len(text) > MOST:
-            raise OSError("The list of models is too long.")
+            raise (ModelCheckError if checking else OSError)("The list of models is too long.")
         data = json.loads(text)["data"]
+        if checking and (not isinstance(data, list) or any(not isinstance(x, dict) or not isinstance(x.get("id"), str) for x in data)):
+            raise ValueError
+        loaded = lambda x: (x.get("status") or {}).get("value") == "loaded" if isinstance(x.get("status"), dict) else False
+        return sorted(({"id": x["id"], "loaded": loaded(x), "context": x.get("context_length") or x.get("max_model_len") or (x.get("meta") or {}).get("n_ctx") or 0} for x in data), key=lambda x: not x["loaded"])
+    except (http.client.HTTPException, ConnectionError, TimeoutError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        if not checking:
+            raise
+        raise ModelCheckError("The reply from the model server could not be read.") from None
     finally:
         c.close()
-    loaded = lambda x: (x.get("status") or {}).get("value") == "loaded" if isinstance(x.get("status"), dict) else False
-    return sorted(({"id": x["id"], "loaded": loaded(x), "context": x.get("context_length") or x.get("max_model_len") or (x.get("meta") or {}).get("n_ctx") or 0} for x in data), key=lambda x: not x["loaded"])
 
 
 def split(raw):

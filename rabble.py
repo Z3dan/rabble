@@ -27,6 +27,7 @@ CONFIG = {"name": "the user",       # what the agents call you
           "port": 8460,
           "replies": 4,             # how often the agents may answer each other after one message from you
           "hosts": [],              # names this page is opened under, besides localhost
+          "secure_cookies_only": False,  # behind an HTTPS-only proxy
           "codex_reads": None,      # whether Codex can open files here. None: find out, its sandbox doesn't work in every container
           "claude_chats": False,    # true: Claude may message your other Claude Code chats
           "models": [],             # local models: {"name": "Qwen", "url": "http://localhost:8080/v1", "key": "", "model": ""}
@@ -109,8 +110,12 @@ def others(a):
     return [b for b in agents() if b != a]
 
 
-def write(path, data, **how):
-    """In one step, and on the disk before the old file goes: a crash or a power cut leaves the one or the other."""
+class NotSynced(OSError):
+    """The new file is in place, but the directory could not be flushed."""
+
+
+def write(path, data, *, durable=False, **how):
+    """Put the new file in place only after flushing its contents."""
     tmp = path.with_suffix(".part")
     tmp.unlink(missing_ok=True)  # one left over could have other rights
     with open(tmp, "w") as f:
@@ -118,6 +123,11 @@ def write(path, data, **how):
         f.flush()
         os.fsync(f.fileno())
     tmp.replace(path)
+    if durable:
+        try:
+            notes.sync_dir(path.parent)
+        except OSError as e:
+            raise NotSynced(e.errno, e.strerror or str(e)) from e
 
 
 class Chat:
@@ -128,21 +138,32 @@ class Chat:
         self.live = defaultdict(lambda: {"state": "idle", "since": 0, "text": "", "steps": [], "proc": None, "stopped": False, "done": False})
         self.unsaved = False
 
-    def save(self):
-        """A chat that can't be saved goes on in memory, and says so once. The next save that works has everything."""
+    def save(self, *, required=False):
+        """Background replies go on in memory after a disk error. For a user action, report the error instead."""
         try:
-            write(CHATS / f"{self.id}.json", self.room)
+            notes.sync_dir(CHATS.parent)  # the chats and files directories may be new
+            write(CHATS / f"{self.id}.json", self.room, durable=True)
             self.unsaved = False
         except OSError as e:
+            if required:
+                if isinstance(e, NotSynced):
+                    self.unsaved = True
+                raise
             if not self.unsaved:
                 self.unsaved = True
                 print(f"Chat {self.id} could not be saved: {e}", flush=True)
                 self.room["messages"].append({"who": "Room", "kind": "note", "at": time.time(), "text": f"This chat could not be saved: {e.strerror or e}. "
-                                              "Until that is fixed, a restart loses what is new here. It is tried again with each message."})
+                                              "Until that is fixed, a restart may lose what is new here. It is tried again with each message."})
 
-    def say(self, who, text, kind="message", **more):
+    def say(self, who, text, kind="message", *, required=False, **more):
         self.room["messages"].append({"who": who, "text": text, "kind": kind, "at": time.time(), **more})
-        self.save()
+        try:
+            self.save(required=required)
+        except NotSynced:
+            raise  # the new chat file already refers to this message and its files
+        except OSError:
+            self.room["messages"].pop()
+            raise
         touch(self.id)
 
     def busy(self):
@@ -549,19 +570,29 @@ def keep(c, ready):
     """Save them in a folder of this chat. The first free name counts, nothing is overwritten."""
     kept, folder = [], FILES / c.id
     folder.mkdir(parents=True, exist_ok=True)
-    for name, data in ready:
-        plain = Path(re.sub(r"[^\w .()-]", "_", re.split(r"[/\\]", name)[-1]).strip(" .") or "file")
-        stem, end_, n = plain.stem[:80], plain.suffix[:12], 1
-        while (folder / (now := f"{stem}{f' {n}' if n > 1 else ''}{end_}")).exists():
-            n += 1
-        kept.append({"name": now, "size": len(data), "type": picture(data)})
-        try:
-            (folder / now).write_bytes(data)
-        except OSError:  # all or nothing: they would belong to no message
-            for f in kept:
-                (folder / f["name"]).unlink(missing_ok=True)
-            raise
+    try:
+        for name, data in ready:
+            plain = Path(re.sub(r"[^\w .()-]", "_", re.split(r"[/\\]", name)[-1]).strip(" .") or "file")
+            stem, end_, n = plain.stem[:80], plain.suffix[:12], 1
+            while (folder / (now := f"{stem}{f' {n}' if n > 1 else ''}{end_}")).exists():
+                n += 1
+            kept.append({"name": now, "size": len(data), "type": picture(data)})
+            with (folder / now).open("wb") as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+        notes.sync_dir(folder)
+        notes.sync_dir(FILES)  # this chat's folder may be new
+    except OSError:
+        discard_files(c, kept)
+        raise
     return kept
+
+
+def discard_files(c, kept):
+    for f in kept:
+        with contextlib.suppress(OSError):
+            (FILES / c.id / f["name"]).unlink(missing_ok=True)
 
 
 def told(c, a, m, limit=INLINE):
@@ -1163,7 +1194,7 @@ def record(c, a, prompt, upto, command, out, began):
                 c.room["due"].append(b)
 
 
-def send(c, text, to, files=()):
+def send(c, text, to, files=(), *, existing=False):
     try:
         files = unpack(files)  # before the lock: this takes a while
     except (KeyError, TypeError, AttributeError, binascii.Error):
@@ -1171,6 +1202,8 @@ def send(c, text, to, files=()):
     except ValueError as e:
         return f"The files were not saved. {e}"
     with lock:
+        if existing and chats.get(c.id) is not c:
+            return "This chat is gone. Your message was not sent."
         busy = [a for a in to if c.live[a]["state"] != "idle"]
         if busy:
             return f"{' and '.join(busy)} {'is' if len(busy) == 1 else 'are'} still answering. Wait or press Stop."
@@ -1191,8 +1224,15 @@ def send(c, text, to, files=()):
             kept = {"files": keep(c, files)} if files else {}
         except OSError as e:
             return f"The files were not saved. {e}"
+        try:
+            c.say("User", text, "command" if command else "message", required=True, to=to, **kept)
+        except NotSynced as e:
+            chats[c.id] = c
+            return f"The message is in the chat, but could not be flushed to disk ({e.strerror}). No agent was started. Check the chat before retrying."
+        except OSError as e:
+            discard_files(c, kept.get("files", ()))
+            return f"Not sent: the chat could not be saved ({e.strerror or e})."
         chats[c.id] = c  # a new chat is kept from its first message on
-        c.say("User", text, "command" if command else "message", to=to, **kept)
         c.room["hops"], c.room["due"] = 0, []
         for a in to:
             if not command:
@@ -1209,10 +1249,13 @@ def send(c, text, to, files=()):
                 launch(c, a, f"/{name} {arg}".strip())
 
 
-def drop(id):
+def drop(c):
     """Take a chat out of the list. Its file moves aside for a while, so undo can bring it back. Its notes and files stay where they are till then."""
     with lock:
-        if chats[id].busy():
+        id = c.id
+        if chats.get(id) is not c:
+            return "This chat is gone."
+        if c.busy():
             return "Someone is still answering in this chat. Wait or press Stop first."
         try:
             GONE.mkdir(exist_ok=True)
@@ -1225,6 +1268,24 @@ def drop(id):
         del chats[id]
         let_go(chat=id)
     sweep()
+
+
+def rename_chat(c, name):
+    with lock:
+        if chats.get(c.id) is not c:
+            return "This chat is gone."
+        old = c.room.get("name")
+        c.room["name"] = " ".join(str(name or "").split())[:80]  # empty: its first words again
+        try:
+            c.save(required=True)
+        except NotSynced as e:
+            return f"The new name is in use, but could not be flushed to disk ({e.strerror})."
+        except OSError as e:
+            if old is None:
+                c.room.pop("name")
+            else:
+                c.room["name"] = old
+            return f"Not renamed: the chat could not be saved ({e.strerror or e})."
 
 
 def undrop(id):
@@ -1321,22 +1382,40 @@ def address(url):
         pass
 
 
+model_revision = secrets.token_hex(16)  # a settings page can refer to a row only in the list it loaded
+
+
+class BadModel(ValueError):
+    """A settings error of our own, safe to show on the page."""
+
+
 def clean(d):
     """A local model as the settings page sends it, checked. A key that was not typed again stays, for the same address only.
     A key can also be the path of a file, but only when written in config.json: else whoever opens the page could have any file here sent anywhere."""
     url = address(d.get("url", ""))
     if not url:
-        raise ValueError("Give the address of the model server, such as http://localhost:8080/v1.")
+        raise BadModel("Give the address of the model server, such as http://localhost:8080/v1.")
     key = d.get("key")
     if not isinstance(key, str):
-        key = next((m["key"] for m in CONFIG["models"] if address(m["url"]) == url), "")
+        models, saved = CONFIG["models"], d.get("saved")
+        if saved is not None:
+            if (not isinstance(saved, list) or len(saved) != 2 or saved[0] != model_revision or type(saved[1]) is not int
+                    or not 0 <= saved[1] < len(models) or address(models[saved[1]]["url"]) != url):
+                raise BadModel("The saved model has changed. Reopen Settings and try again.")
+            key = models[saved[1]]["key"]
+        else:
+            matches = {m["key"] for m in models if address(m["url"]) == url}
+            if len(matches) > 1:
+                raise BadModel("Several saved entries use this address with different keys. Specify the key for this entry.")
+            key = next(iter(matches), "")
     elif key.strip().startswith(("/", "~/")):
-        raise ValueError("Type the key itself. The path of a key file only works in config.json.")
+        raise BadModel("Type the key itself. The path of a key file only works in config.json.")
     return {"name": str(d.get("name", "")).strip() or "Local", "url": url, "key": key.strip(), "model": str(d.get("model") or "")}
 
 
 def change(d):
     """Save the settings page: your name, the replies in a row and the local models. Counts from the next message on, no restart."""
+    global model_revision
     with lock:
         try:
             found = [clean(m) for m in d["models"]]
@@ -1365,6 +1444,8 @@ def change(d):
             if m not in found:
                 offers.pop(m["name"], None)
         gone = {m["name"] for m in CONFIG["models"]} - {m["name"] for m in found}
+        if found != CONFIG["models"]:
+            model_revision = secrets.token_hex(16)
         CONFIG.update(new)
         let_go()  # all chats: your name and the agents here are part of what each was started with
         for c in chats.values():  # its Stop button goes with it
@@ -1415,8 +1496,11 @@ def sign_out(a):
         r = tool_run(SIGN_INS[a][2], 30)
     except (OSError, subprocess.TimeoutExpired):
         return f"{a} could not be signed out."
-    if status(a, False)["in"]:
+    s = status(a, False)
+    if s["in"] is True:
         return f"{a} is still signed in. " + ((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200]
+    if s["in"] is not False or not s["installed"] or r.returncode != 0:
+        return f"Could not verify that {a} signed out. Check the sign-in status and try again."
     with lock:
         used.pop(a, None)
         keep_used()
@@ -1434,11 +1518,11 @@ def ask_status(a, plan):
         return {"installed": True, "in": r.returncode == 0, "how": codex_plan() if plan and a == "Codex" and r.returncode == 0 else ""}
     try:
         d = json.loads(r.stdout)
-        if not isinstance(d, dict):
+        if not isinstance(d, dict) or type(d.get("loggedIn")) is not bool:
             raise ValueError
     except ValueError:
         return {"installed": True, "in": None, "how": ""}
-    return {"installed": True, "in": bool(d.get("loggedIn")), "how": str(d.get("subscriptionType") or "").capitalize()}
+    return {"installed": True, "in": d["loggedIn"], "how": str(d.get("subscriptionType") or "").capitalize()}
 
 
 def login(a, code=None, cancel=False):
@@ -1550,8 +1634,9 @@ tokens = kept_logins()  # {hash of a token: when it ends}
 COOKIE = "rabble" + hashlib.sha256(salt()).hexdigest()[:8] if KEY else ""  # its own for each copy of Rabble: browsers send a cookie to every port of a machine
 
 
-def hashed(token):
-    return hmac.new(KEY, token.encode(), "sha256").hexdigest()
+def hashed(token, secure=False):
+    # A cookie issued for HTTP must not work in secure-only mode even if it is renamed.
+    return hmac.new(KEY, ("__Host-" + token if secure else token).encode(), "sha256").hexdigest()
 
 
 def keep_logins():
@@ -1559,14 +1644,14 @@ def keep_logins():
     global tokens
     tokens = dict(sorted(((h, until) for h, until in tokens.items() if until > time.time()), key=lambda x: x[1])[-100:])
     try:
-        write(LOGINS, tokens)
+        write(LOGINS, tokens, durable=True)
     except OSError as e:
         print(f"The logins could not be saved: {e}", flush=True)
-        return e.strerror or str(e)
+        return e.strerror or str(e) or "unknown storage error"
 
 
-def logged_in(token):
-    h, now = hashed(token), time.time()
+def logged_in(h):
+    now = time.time()
     with lock:
         return any(hmac.compare_digest(h, kept) and until > now for kept, until in tokens.items())
 
@@ -1581,6 +1666,26 @@ def policy(page):
 class Server(ThreadingHTTPServer):
     request_queue_size = 128  # connections that may wait to be taken. The usual 5 leaves some hanging when many come at once
 
+    def __init__(self, *a, **kw):
+        self.slots = threading.BoundedSemaphore(64)
+        super().__init__(*a, **kw)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
     def handle_error(self, request, client):
         """A connection that broke off is nothing to report, and the rest takes one line: anyone who reaches the port could fill the log otherwise."""
         e = sys.exception()
@@ -1589,7 +1694,7 @@ class Server(ThreadingHTTPServer):
 
 
 class Page(BaseHTTPRequestHandler):
-    timeout = 30  # seconds without a byte, then the connection is closed. Else a few that never finish asking would block everyone
+    timeout = 30  # seconds without a byte, not a deadline for the whole request
     server_version, sys_version = "Rabble", ""
     inside = False  # whether known() let this request in. Only then a mistake in it goes to the log
 
@@ -1612,8 +1717,12 @@ class Page(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             self.close_connection = True  # the page was closed or reloaded meanwhile
 
-    def tokens_sent(self):
-        return re.findall(rf"(?:^|;)\s*(?:__Host-)?{COOKIE}=([0-9a-f]+)", self.headers.get("Cookie", ""))
+    def login_hashes_sent(self):
+        for prefix, token in re.findall(rf"(?:^|;)\s*(__Host-)?{COOKIE}=([0-9a-f]{{64}})(?=\s*(?:;|$))", self.headers.get("Cookie", "")):
+            if prefix:
+                yield hashed(token, secure=True)
+            if not CONFIG["secure_cookies_only"]:
+                yield hashed(token)  # also accept Secure cookies issued before the hashes were separated
 
     def known(self):
         self.inside = self.may_enter()
@@ -1625,7 +1734,7 @@ class Page(BaseHTTPRequestHandler):
             self.reply({"error": "Only Rabble's own page can ask for this."}, code=403)  # another site may link here, not start the tools behind /signin
             return False
         if KEY:
-            if any(map(logged_in, self.tokens_sent())):
+            if any(map(logged_in, self.login_hashes_sent())):
                 return True
             if self.command == "GET" and self.path == "/icon.svg":
                 return True
@@ -1664,7 +1773,7 @@ class Page(BaseHTTPRequestHandler):
             return self.reply({"error": "json only"}, code=415)
         size = int(self.headers.get("Content-Length", 0))
         if not 0 <= size <= most:
-            return self.reply({"error": f"Too big: one message takes {UPLOAD // 1_000_000} MB of files."}, code=413)
+            return self.reply({"error": "This request is too large."}, code=413)
         d = json.loads(self.rfile.read(size) or b"{}")
         if not isinstance(d, dict):
             raise ValueError("not an object")
@@ -1699,7 +1808,10 @@ class Page(BaseHTTPRequestHandler):
                 return self.reply({"error": "no such file"}, code=404)
             self.reply(path.read_bytes(), f["type"] or "application/octet-stream", save_as=None if f["type"] else f["name"])  # only pictures open in the page
         elif url.path == "/settings":
-            self.reply({"name": CONFIG["name"], "replies": CONFIG["replies"], "models": [{**{k: m[k] for k in ("name", "url", "model")}, "key": bool(m.get("key"))} for m in CONFIG["models"]], "password": bool(KEY)})
+            with lock:
+                view = {"name": CONFIG["name"], "replies": CONFIG["replies"], "model_revision": model_revision, "password": bool(KEY),
+                        "models": [{**{k: m[k] for k in ("name", "url", "model")}, "key": bool(m.get("key"))} for m in CONFIG["models"]]}
+            self.reply(view)
         elif url.path == "/signin":
             ran = {a: login_state(a) for a in SIGN_INS}  # first, so a sign-in that ends meanwhile isn't shown as failed
             self.reply({a: {**s, **ran[a]} for a, s in zip(SIGN_INS, ThreadPoolExecutor().map(status, SIGN_INS))})
@@ -1738,23 +1850,32 @@ class Page(BaseHTTPRequestHandler):
             one_try.release()
         if not right:
             return self.reply({"error": "That isn't the password."}, code=403)
+        # The page itself, or a proxy in front, says that it was opened over https: the browser then never sends this cookie over http.
+        # __Host- keeps other names of the same domain from setting it.
+        https = (CONFIG["secure_cookies_only"] or d.get("https") is True
+                 or self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https")
         token = secrets.token_hex(32)
         with lock:
-            tokens[hashed(token)] = time.time() + LASTS
-            keep_logins()  # when that fails, this login lasts until a restart
-        # The page itself, or a proxy in front, says that it was opened over https: the browser then never sends this cookie over http. Believing them
-        # is safe, as it only changes the cookie given to whoever sent it. __Host- keeps other names of the same domain from setting it.
-        https = d.get("https") is True or self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+            tokens[hashed(token, secure=https)] = time.time() + LASTS
+            keep_logins()  # when that fails, this login may last only until a restart
         self.reply({"error": None}, cookies=[f"{'__Host-' if https else ''}{COOKIE}={token}; Path=/; Max-Age={LASTS}; HttpOnly; SameSite=Lax{'; Secure' if https else ''}"])
 
     def log_out(self, everywhere):
         with lock:
             if everywhere:
                 tokens.clear()
-            for token in self.tokens_sent():
-                tokens.pop(hashed(token), None)
+            for h in self.login_hashes_sent():
+                tokens.pop(h, None)
             failed = keep_logins()
-        self.reply({"error": failed and f"Logged out, but the login file was not saved: {failed}. A restart would let the old login in again. Fix that, then log in once."},
+            if failed:
+                try:
+                    LOGINS.unlink(missing_ok=True)
+                    notes.sync_dir(LOGINS.parent)
+                except OSError as e:
+                    failed = e.strerror or str(e) or "unknown storage error"
+                else:
+                    failed = None  # no old sessions can come back after a restart
+        self.reply({"error": failed and f"Revoked in this running server only. Old sessions may return after a restart ({failed}). Fix storage before restarting, then sign in again and use Log out everywhere."},
                    cookies=[f"{COOKIE}=; Path=/; Max-Age=0", f"__Host-{COOKIE}=; Path=/; Max-Age=0; Secure"])
 
     def post(self):
@@ -1762,17 +1883,21 @@ class Page(BaseHTTPRequestHandler):
             return self.log_in()
         if not self.known():
             return
-        d = self.sent(UPLOAD * 1.4 + 1_000_000)
+        most = {"/send": UPLOAD * 14 // 10 + 1_000_000, "/note": 3_000_000}
+        d = self.sent(most.get(self.path, 1_000_000))
         if d is None:
             return
         if KEY and self.path == "/logout":
             return self.log_out(d.get("everywhere"))
         error, c = None, chats.get(d.get("chat"))
         if self.path == "/send":
-            c = c or Chat(time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2))
+            existing = bool(d.get("chat"))
+            if existing and c is None:
+                return self.reply({"error": "This chat is gone. Your message was not sent."}, code=409)
+            c = c or Chat(time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(16))
             to = [a for a in agents() if a in d.get("to", [])]
             text = str(d.get("text", "")).strip()
-            error = send(c, text, to, d.get("files") or []) if text and to else "Write a message first."
+            error = send(c, text, to, d.get("files") or [], existing=existing) if text and to else "Write a message first."
         elif self.path == "/stop":
             if c:
                 stop(c, *(a for a in list(c.live) if d.get("all") or a == d.get("agent")))
@@ -1793,21 +1918,25 @@ class Page(BaseHTTPRequestHandler):
                 notes.restore(folder, d.get("gone"))
             except (ValueError, OSError, KeyError) as e:
                 error = str(e)
-        elif self.path == "/chat/delete" and c and c.id in chats:
-            error = drop(c.id)
-        elif self.path == "/chat/rename" and c and c.id in chats:
-            with lock:
-                c.room["name"] = " ".join(str(d.get("name") or "").split())[:80]  # empty: its first words again
-                c.save()
+        elif self.path == "/chat/delete" and c:
+            error = drop(c)
+        elif self.path == "/chat/rename" and c:
+            error = rename_chat(c, d.get("name"))
         elif self.path == "/chat/undo":
             error = undrop(d.get("chat"))
         elif self.path == "/settings":
             error = change(d)
         elif self.path == "/models":
             try:
-                return self.reply({"error": None, "models": local.models(clean(d))})
-            except Exception as e:
-                error = str(e) if type(e) in (OSError, ValueError) else "That address doesn't answer like a model server."
+                with lock:
+                    model = clean(d)
+                models = local.models(model, checking=True)
+            except (BadModel, local.ModelCheckError) as e:
+                error = str(e)
+            except Exception:
+                error = "Could not check the model server. Check its address and key."
+            else:
+                return self.reply({"error": None, "models": models})
         elif self.path == "/login" and d.get("agent") in SIGN_INS:
             error = sign_out(d["agent"]) if d.get("out") else login(d["agent"], d.get("code"), d.get("stop"))
         else:

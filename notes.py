@@ -20,12 +20,25 @@ def listing(folder):
     return sorted(({"name": f.name, "at": f.stat().st_mtime} for f in files), key=lambda n: -n["at"])
 
 
+def sync_dir(folder):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def save(f, text):
     if len(text) > LIMIT:
         raise ValueError(f"Too long: a note holds {LIMIT} characters.")
     part = f.with_name("." + f.name + ".part")
-    part.write_text(text)
+    with part.open("w") as out:
+        out.write(text)
+        out.flush()
+        os.fsync(out.fileno())
     part.replace(f)
+    sync_dir(f.parent)
+    sync_dir(f.parent.parent)  # the note's folder may be new too
 
 
 def type_in(folder, name, text, base):
