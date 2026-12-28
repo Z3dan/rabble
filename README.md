@@ -30,10 +30,19 @@ Get [docker-compose.yml](docker-compose.yml), fill in a password and the folder 
 docker compose up -d
 ```
 
-Open port 8460 of that machine, type the password and sign in to the agents under Settings, the button at the bottom left in the side menu. The first start downloads their command-line tools from their makers, about 1.2 GB; leave out the ones you don't use in `RABBLE_TOOLS`. Every start updates them. Everything it keeps is in `/data`, apart from any Claude Code or Codex you already have on that machine.
+Open port 8460 of that machine, type the password and sign in to the agents under Settings, the button at the bottom left in the side menu. The first start downloads their command-line tools from their makers, about 1.2 GB; leave out the ones you don't use in `RABBLE_TOOLS`. Everything it keeps is in `/data`, apart from any Claude Code or Codex you already have on that machine.
+
+A start only installs tools that are missing. To update them all, for example when a tool asks for it, run this (on Unraid: type the part from `sh` in the container's console):
+
+```
+docker exec rabble sh /app/docker/tools.sh update
+```
+
+An agent that is running keeps the old version until it starts again. Claude Code may also update itself.
 
 - **Unraid:** the template is [unraid/rabble.xml](unraid/rabble.xml).
-- **Codex and files:** Docker blocks the sandbox that Codex reads files in, so there it only gets text files you attach. With `--security-opt seccomp=unconfined` (in compose: `security_opt: ["seccomp=unconfined"]`) it can read the folder itself, but the container is then shut off a little less from the machine. Rabble finds out by itself which it is.
+- **Codex and files:** Docker blocks the sandbox that Codex reads files in, so there it only gets text files you attach. With `--security-opt seccomp=unconfined` (in compose: `security_opt: ["no-new-privileges:true", "seccomp=unconfined"]`) it can read the folder itself, but the container is then shut off a little less from the machine. Rabble finds out by itself which it is.
+- **Limits:** the compose file and the template give the container at most 6 GB of memory and 30 MB of log. Nothing in it can gain more rights. Change the memory to suit your machine.
 - **Local models:** `localhost` is the container itself, so give the address of the machine the model server runs on.
 
 ### Without Docker
@@ -60,8 +69,8 @@ The page covers the sign-ins, local models, your name and how often the agents m
 | `replies` | How often the agents may answer each other after one message from you, 1 to 50. Standard: 4 |
 | `hosts` | Names or addresses you open the page under, besides localhost. Not needed with a password |
 | `codex_reads` | Whether Codex can open files here. Left out, Rabble tries its sandbox and finds out |
-| `claude_chats` | `true` lets Claude message your other Claude Code chats |
-| `models` | Your local models, as saved by the page. Keys are kept here as typed, or give the path of a file with the key |
+| `claude_chats` | `true` lets Claude message your other Claude Code chats. Those can run commands, so text that misleads Claude here could reach them. Leave it out unless you need it |
+| `models` | Your local models, as saved by the page. Keys are kept here as typed. Written here by hand, a key can also be the path of a file with the key; the page takes only the key itself |
 | `start` | Model and effort for each agent in a new chat |
 
 ## What they can and can't do
@@ -70,15 +79,23 @@ The page covers the sign-ins, local models, your name and how often the agents m
 - Codex runs in its read-only sandbox, with the MCP servers from your own settings and the folder's switched off, and gets the notes. It can still search the web if your settings allow it.
 - Gemini gets the chat, the notes, web search and the files attached to that chat. `gemini/guard.py` is asked before each of its tool calls and refuses the rest. If the guard can't start, everything is refused. Google may use what a free account sends to improve its products, unless you switch that off in the tool's own `/config`.
 - Local models only see the chat and the notes.
-- The folder setting is where they start, not a wall: don't count on it to keep other files on the machine from being read.
-- Each agent keeps one session per chat and stays running until 30 minutes after the last message there, so the next answer starts sooner. That takes about 200 to 400 MB of memory per agent and chat.
-- **Whoever can open the page can use your accounts and read your chats.** Without a password it listens only on this machine. Docker always asks for one. The page itself is plain http, so don't put it on the internet: use a VPN, or a proxy with https in front that sends `X-Forwarded-Proto`, which keeps the login cookie off http. A login lasts 90 days; Log out in Settings ends it sooner.
+- **Read-only means they change nothing. It does not limit what they read.** The folder setting is where they start, not a wall. Claude, and Codex where its sandbox works, can read every file your user can read. That includes your keys and sign-ins for other programs, the keys in `config.json`, all chats here, and the environment Rabble was started with.
+- What an agent has read, it can pass on: in its answer, or through a web search. Text in a file or web page can mislead it into that. To limit what they can read, run Rabble in Docker, or as a user of its own that can't open the rest.
+- Claude Code and Codex may also follow the instructions and settings in the folder they start in, such as `CLAUDE.md`, `.claude/settings.json` or `AGENTS.md`. Only give them folders you trust.
+- Each agent keeps one session per chat and stays running until 30 minutes after the last message there, so the next answer starts sooner. That takes about 200 to 400 MB of memory per agent and chat. At most six wait like this; then the one that has waited longest is closed. It picks its session up again with your next message.
+- **Whoever can open the page can use your accounts and read your chats.** Without a password it listens only on this machine. Docker always asks for one. The page itself is plain http, so don't put it on the internet: use a VPN, or a proxy with https in front.
+- A login lasts 90 days; Log out in Settings ends it sooner. A new password ends all logins, but going back to an old password brings its logins back. If a device was lost, press Log out everywhere.
+- After ten wrong passwords in a row, the address they come from has to wait, up to 30 seconds a try. Behind a proxy everyone shares one address, so there a guesser can make you wait too. Wrong passwords are in the log, with the address.
+- Browsers send the login cookie to every service on the same host name, whatever its port. If other services share that name, give Rabble a name of its own.
 
-Chats, notes, files and settings stay in this folder (or the one you give with `--data`) and are left out of git.
+Chats, notes, files and settings stay in this folder (or the one you give with `--data`) and are left out of git. Only your user can open the chats, notes and files.
+
+- When an agent replaces a note, the old text stays in `notes/<chat>/.replaced` for 30 days, the last 20 of each note.
+- A chat file that is damaged is left out and renamed to `<chat>.json.damaged-<time>`, so you can repair it.
 
 ## Tests
 
-`tests/run.sh` uses stand-ins for the agents and a model server, so it costs nothing. It needs Node with Playwright.
+`tests/run.sh` uses stand-ins for the agents and a model server, so it costs nothing. It needs Node with Playwright and Chromium.
 
 ## Licence
 
