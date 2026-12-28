@@ -1430,6 +1430,8 @@ def ask_status(a, plan):
         return {"installed": True, "in": r.returncode == 0, "how": codex_plan() if plan and a == "Codex" and r.returncode == 0 else ""}
     try:
         d = json.loads(r.stdout)
+        if not isinstance(d, dict):
+            raise ValueError
     except ValueError:
         return {"installed": True, "in": None, "how": ""}
     return {"installed": True, "in": bool(d.get("loggedIn")), "how": str(d.get("subscriptionType") or "").capitalize()}
@@ -1573,6 +1575,8 @@ def policy(page):
 
 
 class Server(ThreadingHTTPServer):
+    request_queue_size = 128  # connections that may wait to be taken. The usual 5 leaves some hanging when many come at once
+
     def handle_error(self, request, client):
         """A connection that broke off is nothing to report, and the rest takes one line: anyone who reaches the port could fill the log otherwise."""
         e = sys.exception()
