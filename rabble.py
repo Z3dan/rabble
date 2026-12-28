@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One page where you talk to Claude Code, Codex and your own local models together. It runs the command-line tools, signed in as you.
 Listens only on this machine unless you start it with a password: see README.md."""
-import argparse, base64, binascii, functools, getpass, hashlib, hmac, itertools, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, tomllib
+import argparse, base64, binascii, contextlib, functools, getpass, hashlib, hmac, itertools, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, tomllib, weakref
 from collections import defaultdict
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +19,7 @@ ARGS.add_argument("--listen", default="127.0.0.1", help="address to listen on, 0
 ARGS = ARGS.parse_args()
 if ARGS.listen not in ("127.0.0.1", "::1", "localhost") and not ARGS.password:
     sys.exit("Anyone on your network could use your accounts: --listen needs --password.")
+OPEN = os.umask(0o077)  # what is written here is for this user alone: chats, notes, files. The agents' tools keep the usual rights
 DATA = ARGS.data.resolve()
 DATA.mkdir(parents=True, exist_ok=True)
 CONFIG = {"name": "the user",       # what the agents call you
@@ -31,7 +32,10 @@ CONFIG = {"name": "the user",       # what the agents call you
           "models": [],             # local models: {"name": "Qwen", "url": "http://localhost:8080/v1", "key": "", "model": ""}
           "start": {}}              # model and effort a new chat starts with, e.g. {"Codex": {"model": "...", "effort": "medium"}}
 if (DATA / "config.json").exists():
-    CONFIG.update(json.loads((DATA / "config.json").read_text()))
+    try:
+        CONFIG.update(json.loads((DATA / "config.json").read_text()))
+    except (OSError, ValueError, TypeError) as e:
+        sys.exit(f"{DATA / 'config.json'} can't be read: {e}. Correct it, or move it away to start with the standard settings.")
 CONFIG["models"] = [{"name": "Local", "key": "", "model": "", **m} for m in CONFIG["models"]]  # typed by hand, some may be left out
 
 
@@ -82,6 +86,7 @@ BRIEF = ("You are {me} in a chat room with {name} and {others}. Lines below star
 REMIND = "(Room rule: another agent ({others}) only answers you if you write @ and the name. Write it when you ask or answer one and want a reply, else leave it out. Shared notes: the room_notes tools.)"
 LOOK = 15  # seconds between two looks at which model servers run
 IDLE = 1800  # seconds an agent stays running after the last message in its chat
+WAITING = 6  # how many may wait like that, in all chats together
 BUILT_IN = ("Claude", "Codex", "Gemini")
 SIGN_INS = {"Claude": (["claude", "auth", "login"], ["claude", "auth", "status"], ["claude", "auth", "logout"]),
             "Codex": (["codex", "login", "--device-auth"], ["codex", "login", "status"], ["codex", "logout"]),
@@ -104,9 +109,14 @@ def others(a):
     return [b for b in agents() if b != a]
 
 
-def write(path, data):
+def write(path, data, **how):
+    """In one step, and on the disk before the old file goes: a crash or a power cut leaves the one or the other."""
     tmp = path.with_suffix(".part")
-    tmp.write_text(json.dumps(data))
+    tmp.unlink(missing_ok=True)  # one left over could have other rights
+    with open(tmp, "w") as f:
+        json.dump(data, f, **how)
+        f.flush()
+        os.fsync(f.fileno())
     tmp.replace(path)
 
 
@@ -115,10 +125,20 @@ class Chat:
     def __init__(self, id, room=None):
         self.id = id
         self.room = {"messages": [], "sessions": {}, "seen": {}, "size": {}, "from": {}, "hops": 0, "due": [], "set": {}, **(room or {})}
-        self.live = defaultdict(lambda: {"state": "idle", "since": 0, "text": "", "steps": [], "proc": None, "stopped": False})
+        self.live = defaultdict(lambda: {"state": "idle", "since": 0, "text": "", "steps": [], "proc": None, "stopped": False, "done": False})
+        self.unsaved = False
 
     def save(self):
-        write(CHATS / f"{self.id}.json", self.room)
+        """A chat that can't be saved goes on in memory, and says so once. The next save that works has everything."""
+        try:
+            write(CHATS / f"{self.id}.json", self.room)
+            self.unsaved = False
+        except OSError as e:
+            if not self.unsaved:
+                self.unsaved = True
+                print(f"Chat {self.id} could not be saved: {e}", flush=True)
+                self.room["messages"].append({"who": "Room", "kind": "note", "at": time.time(), "text": f"This chat could not be saved: {e.strerror or e}. "
+                                              "Until that is fixed, a restart loses what is new here. It is tried again with each message."})
 
     def say(self, who, text, kind="message", **more):
         self.room["messages"].append({"who": who, "text": text, "kind": kind, "at": time.time(), **more})
@@ -133,14 +153,48 @@ class Chat:
         return self.room.get("name") or " ".join(re.sub(rf"(^|\s)@({names()})\b", " ", first, flags=re.I).split())[:80] or "Chat"
 
 
-CHATS.mkdir(exist_ok=True)
-chats = {f.stem: Chat(f.stem, json.loads(f.read_text())) for f in CHATS.glob("*.json")}
-used = json.loads(USED.read_text()) if USED.exists() else {}
+def read_chat(f):
+    """The chat in this file. ValueError if it is damaged."""
+    room, c = json.loads(f.read_text()), Chat(f.stem)
+    if not isinstance(room, dict) or any(k in room and type(room[k]) is not type(v) for k, v in c.room.items()):
+        raise ValueError("not a chat")
+    if not all(isinstance(m, dict) and isinstance(m.get("text"), str) and isinstance(m.get("at"), (int, float)) and "who" in m and "kind" in m for m in room.get("messages", [])):
+        raise ValueError("a message in it is damaged")
+    return Chat(f.stem, room)
+
+
+def read_chats():
+    """All of them. A damaged one is put aside under another name, so it neither stops the rest nor gets lost."""
+    found = {}
+    for f in CHATS.glob("*.json"):
+        try:
+            found[f.stem] = read_chat(f)
+        except (OSError, ValueError) as e:
+            print(f"Chat {f.stem} can't be read and is left out: {e}", flush=True)
+            if isinstance(e, ValueError):
+                with contextlib.suppress(OSError):
+                    f.rename(f.with_name(f"{f.name}.damaged-{int(time.time())}"))
+    return found
+
+
+def read_used():
+    try:
+        d = json.loads(USED.read_text())
+        return {a: u for a, u in d.items() if isinstance(u, dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}  # none yet, or damaged: each agent tells it again with its next answer
+
+
+for f in (CHATS, NOTES, FILES):
+    f.mkdir(exist_ok=True)
+    with contextlib.suppress(OSError):  # not every kind of disk knows rights
+        f.chmod(0o700)  # once they were open to everyone on the machine
+chats, used = read_chats(), read_used()
 
 
 # What each engine offers, asked from the engine itself, so an update brings its new commands and models along.
 # {agent: {"commands": [{name, hint, about, options}], "models": [{id, name, efforts}], "at": time}}
-offers, asking, tried = {}, set(), {}
+offers, asking, tried, failed = {}, set(), {}, {}
 
 
 OWN_COMMANDS = [{"name": n, "hint": h, "about": t, "options": []} for n, h, t in (  # for engines that tell no list
@@ -284,13 +338,21 @@ def look_at_all():
             list(pool.map(look_at, names))
 
 
-def keep_looking():
+def every(seconds, *jobs):
+    """Do these again and again. One that goes wrong must not end the others."""
     while True:
-        time.sleep(LOOK)
-        look_at_all()
-        with lock:
-            for k in [k for k, v in kept.items() if time.time() - v["at"] > IDLE]:
-                end(kept.pop(k)["p"])
+        time.sleep(seconds)
+        for job in jobs:
+            try:
+                job()
+            except Exception as e:
+                print(f"{job.__name__} went wrong: {type(e).__name__}: {e}", flush=True)
+
+
+def close_idle():
+    with lock:
+        for k in [k for k, v in kept.items() if time.time() - v["at"] > IDLE]:
+            end(kept.pop(k)["p"])
 
 
 def ask_engines():
@@ -300,8 +362,12 @@ def ask_engines():
             new = ask_claude() if a == "Claude" else ask_codex() if a == "Codex" else ask_gemini() if a == "Gemini" else ask_local(a)
             if new:
                 offers[a] = {**new, "at": time.time()}
+                failed.pop(a, None)
         except Exception as e:
-            print(f"{a}: no command list: {type(e).__name__}: {e}", flush=True)
+            why = f"{a}: no command list: {type(e).__name__}: {e}"
+            if failed.get(a) != why:  # once, not every ten seconds
+                print(why, flush=True)
+            failed[a] = why
         finally:
             asking.discard(a)
     with lock:
@@ -409,7 +475,14 @@ def allowance(a, five, week):
     """How much of the 5-hour and weekly allowance is used: [percent, reset time] each, or None."""
     with lock:
         used[a] = {"five": five, "week": week, "at": time.time()}
+        keep_used()
+
+
+def keep_used():
+    try:
         write(USED, used)
+    except OSError as e:  # not worth an answer: the next one tells it again
+        print(f"The allowances could not be saved: {e}", flush=True)
 
 
 OTHERS = (" You can message {name}'s other Claude chats: ListAgents shows them, SendMessage sends. Do it when {name} asks, then say here in one "
@@ -615,7 +688,9 @@ def keep_on(c, a, p, key, out, **more):
             end(p)
         else:
             kept[c.id, a] = {"p": p, "key": key, "session": out.get("session"), "at": time.time(), **more}
-            l["proc"] = None  # Stop has nothing to cut off any more
+            l["proc"], l["done"] = None, True  # Stop has nothing to cut off any more
+            while len(kept) > WAITING:  # only waiting ones are in here, never one that is answering
+                end(kept.pop(min(kept, key=lambda k: kept[k]["at"]))["p"])
 
 
 def put(p, line):
@@ -634,10 +709,15 @@ def changed(*files):
 
 def codex_reads():
     if CONFIG["codex_reads"] is None:
+        if time.time() - tried.get("sandbox", 0) < 60:
+            return False
         try:
             CONFIG["codex_reads"] = tool_run(["codex", "sandbox", "--", "true"], 10).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            return False  # not installed yet, or stuck: ask again next time
+        except OSError:
+            return False  # not installed yet: ask again next time
+        except subprocess.TimeoutExpired:
+            tried["sandbox"] = time.time()  # stuck, and everyone waits for this: ask again in a minute
+            return False
     return CONFIG["codex_reads"]
 
 
@@ -921,18 +1001,32 @@ def environment():
     """Without what a Claude Code that started this room sets for itself, but with what you may have set for yours."""
     mine = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_")
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") or k.startswith(mine)}
-    env["PATH"] = f"{Path.home()}/.local/bin:{env['PATH']}"
+    env["PATH"] = f"{Path.home()}/.local/bin:{env.get('PATH', os.defpath)}"
     return env
 
 
+running = weakref.WeakSet()  # every process started here, for the end
+closing = False
+
+
 def spawn(cmd, err=subprocess.DEVNULL, folder=None, **more):
-    return subprocess.Popen(cmd, cwd=folder or FOLDER, env={**environment(), **more}, text=True, start_new_session=True,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+    if closing:
+        raise OSError("Rabble is closing.")
+    p = subprocess.Popen(cmd, cwd=folder or FOLDER, env={**environment(), **more}, text=True, start_new_session=True, umask=OPEN,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+    running.add(p)
+    return p
 
 
 def tool_run(cmd, wait):
     """A short command of one of the tools, to its end."""
-    return subprocess.run(cmd, env=environment(), cwd=FOLDER, text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=wait)
+    p = spawn(cmd, subprocess.PIPE)
+    try:
+        out, err = p.communicate(timeout=wait)
+    except subprocess.TimeoutExpired:
+        end(p)
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
 def start(c, a, cmd, folder=None, had=None, err=subprocess.DEVNULL):
@@ -949,13 +1043,47 @@ def end(p):
     if isinstance(p, local.Call):
         return p.stop()
     if p.poll() is None:
-        os.killpg(p.pid, signal.SIGTERM)
+        signal_to(p, signal.SIGTERM)
+        threading.Thread(target=see_off, args=(p,), daemon=True).start()
+
+
+def signal_to(p, what):
+    with contextlib.suppress(OSError):  # it ended by itself just now
+        os.killpg(p.pid, what)
+
+
+def see_off(p):
+    """Wait for its end, so it leaves nothing behind. One that takes no notice for five seconds is killed."""
+    try:
+        p.wait(5)
+    except subprocess.TimeoutExpired:
+        signal_to(p, signal.SIGKILL)
+        p.wait()
+
+
+def close_all():
+    """The end of Rabble: nothing it started stays. Docker gives it ten seconds."""
+    global closing
+    closing = True
+    for c in list(chats.values()):
+        stop(c, *list(c.live))
+    for what in (signal.SIGTERM, signal.SIGKILL):
+        until = time.monotonic() + 4
+        for p in (left := [p for p in list(running) if p.poll() is None]):
+            signal_to(p, what)
+        while left and time.monotonic() < until:
+            time.sleep(.05)
+            left = [p for p in left if p.poll() is None]
 
 
 def events(p):
     for line in p.stdout:
         if line.startswith("{"):
-            yield json.loads(line)
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue  # something else that a tool had to say
+            yield e
 
 
 LOST = re.compile("no conversation found|no rollout found|failed to read session", re.I)  # what Claude, Codex and Gemini say when a session is gone
@@ -994,33 +1122,41 @@ def run(c, a, prompt, upto, command=False, seen=()):
             out = {"answer": "Done. I start fresh with your next message." if prompt.startswith("/clear") else
                    "My session for this chat was gone. With your next message I start a new one and read the chat again."}
     with lock:
-        l = c.live[a]
-        more = {"took": time.time() - began, "steps": [x for x in l["steps"] if x[0]]}
-        if out.get("session"):
-            c.room["sessions"][a] = out["session"]
-        if command and re.match(r"/(clear|compact)\b", prompt) and "error" not in out and not l["stopped"]:
-            c.room["size"].pop(a, None)  # the next answer tells the new size
-            if prompt.startswith("/clear"):
-                c.room["seen"][a] = c.room["from"][a] = upto
-        elif out.get("size"):
-            c.room["size"][a] = out["size"]
-        if l["stopped"]:
-            c.say(a, l["text"], "stopped", **more)
-        elif "error" in out:
-            c.say(a, "No answer: " + out["error"], "error", **more)
-        elif command:
-            c.say(a, out.get("answer") or "Done.", "command", **more)
-        else:
-            c.room["seen"][a] = upto
-            out["answer"] = tag(a, out.get("answer") or "No answer came back.")
-            c.say(a, out["answer"], **more)
-            text = re.sub(r"(`{3,}).*?(?:\1|\Z)|(`+)[^\n]*?\2|^>[^\n]*", " ", out["answer"], flags=re.S | re.M)  # a name in code or in a quote calls nobody
-            for b in others(a):
-                if re.search(rf"(?<![\w.])@({re.escape(b)}|all|everyone|both{'|gpt' if b == 'Codex' else ''})\b", text, re.I) and b not in c.room["due"]:
-                    c.room["due"].append(b)
-        l.update(state="idle", text="", steps=[], proc=None, stopped=False)
+        try:
+            record(c, a, prompt, upto, command, out, began)
+        finally:  # whatever happened: it must not stay busy for good
+            c.live[a].update(state="idle", text="", steps=[], proc=None, stopped=False, done=False)
         pass_on(c)
         c.save()
+
+
+def record(c, a, prompt, upto, command, out, began):
+    """Put an answer in the chat."""
+    l = c.live[a]
+    cut = l["stopped"] and not l["done"]  # Stop can come just after the last word: then the answer is whole
+    more = {"took": time.time() - began, "steps": [x for x in l["steps"] if x[0]]}
+    if out.get("session"):
+        c.room["sessions"][a] = out["session"]
+    if command and re.match(r"/(clear|compact)\b", prompt) and "error" not in out and not cut:
+        c.room["size"].pop(a, None)  # the next answer tells the new size
+        if prompt.startswith("/clear"):
+            c.room["seen"][a] = c.room["from"][a] = upto
+    elif out.get("size"):
+        c.room["size"][a] = out["size"]
+    if cut:
+        c.say(a, l["text"], "stopped", **more)
+    elif "error" in out:
+        c.say(a, "No answer: " + out["error"], "error", **more)
+    elif command:
+        c.say(a, out.get("answer") or "Done.", "command", **more)
+    else:
+        c.room["seen"][a] = upto
+        out["answer"] = tag(a, out.get("answer") or "No answer came back.")
+        c.say(a, out["answer"], **more)
+        text = re.sub(r"(`{3,}).*?(?:\1|\Z)|(`+)[^\n]*?\2|^>[^\n]*", " ", out["answer"], flags=re.S | re.M)  # a name in code or in a quote calls nobody
+        for b in others(a) if not l["stopped"] else ():
+            if re.search(rf"(?<![\w.])@({re.escape(b)}|all|everyone|both{'|gpt' if b == 'Codex' else ''})\b", text, re.I) and b not in c.room["due"]:
+                c.room["due"].append(b)
 
 
 def send(c, text, to, files=()):
@@ -1074,9 +1210,14 @@ def drop(id):
     with lock:
         if chats[id].busy():
             return "Someone is still answering in this chat. Wait or press Stop first."
-        GONE.mkdir(exist_ok=True)
-        (CHATS / f"{id}.json").rename(GONE / f"{id}.json")
-        os.utime(GONE / f"{id}.json")
+        try:
+            GONE.mkdir(exist_ok=True)
+            if chats[id].unsaved or not (CHATS / f"{id}.json").exists():  # the file is older than the chat
+                write(CHATS / f"{id}.json", chats[id].room)
+            (CHATS / f"{id}.json").rename(GONE / f"{id}.json")
+            os.utime(GONE / f"{id}.json")
+        except OSError as e:
+            return f"The chat was not deleted: {e.strerror or e}."
         del chats[id]
         let_go(chat=id)
     sweep()
@@ -1087,7 +1228,10 @@ def undrop(id):
         f = GONE / f"{id}.json"
         if not re.fullmatch(r"[\w-]+", str(id)) or not f.is_file() or id in chats:
             return "This chat can't be brought back."
-        c = Chat(id, json.loads(f.read_text()))
+        try:
+            c = read_chat(f)
+        except ValueError:
+            return "This chat can't be brought back: its file is damaged."
         f.rename(CHATS / f"{id}.json")
         chats[id] = c
 
@@ -1101,7 +1245,7 @@ def sweep():
                 shutil.rmtree(NOTES / f.stem, ignore_errors=True)
                 shutil.rmtree(FILES / f.stem, ignore_errors=True)
                 f.unlink()
-        for f in NOTES.glob("*/.deleted/*.md"):
+        for f in [*NOTES.glob("*/.deleted/*.md"), *NOTES.glob("*/.replaced/*.md")]:
             stamp = f.name.partition(" ")[0]
             if stamp.isdigit() and int(stamp) / 1e9 < old:
                 f.unlink()
@@ -1128,8 +1272,8 @@ def asked(c, a, upto, own=False):
 
 def launch(c, a, command=None):
     n = len(c.room["messages"])
-    c.live[a].update(state="starting", since=time.time(), text="", steps=[], stopped=False)
     prompt, seen = (command, []) if command else asked(c, a, n, c.room["seen"].get(a, 0) <= c.room["from"].get(a, 0))  # the whole chat: it is new here, or its session was gone
+    c.live[a].update(state="starting", since=time.time(), text="", steps=[], stopped=False, done=False)
     threading.Thread(target=run, args=(c, a, prompt, n, bool(command), seen), daemon=True).start()
 
 
@@ -1209,10 +1353,10 @@ def change(d):
         new = {"replies": replies, "name": " ".join(str(d.get("name", "")).split())[:40] or "the user", "models": found,
                "colours": colour_in(found, CONFIG["colours"], [(m.get("was"), n["name"]) for m, n in zip(d["models"], found)])}
         f = DATA / "config.json"
-        part = f.with_suffix(".part")
-        part.touch(mode=0o600)
-        part.write_text(json.dumps({**(json.loads(f.read_text()) if f.exists() else {}), **new}, indent=1))
-        part.replace(f)
+        try:
+            write(f, {**(json.loads(f.read_text()) if f.exists() else {}), **new}, indent=1)
+        except (OSError, ValueError) as e:
+            return f"Not saved: {getattr(e, 'strerror', None) or e}."
         for m in CONFIG["models"]:
             if m not in found:
                 offers.pop(m["name"], None)
@@ -1258,12 +1402,6 @@ def check_all():
     codex_reads()
 
 
-def keep_checking():
-    while True:
-        time.sleep(300)
-        check_all()
-
-
 def sign_out(a):
     if any(c.live[a]["state"] != "idle" for c in list(chats.values())):
         return f"{a} is still answering in a chat. Wait or press Stop first."
@@ -1277,7 +1415,7 @@ def sign_out(a):
         return f"{a} is still signed in. " + ((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200]
     with lock:
         used.pop(a, None)
-        write(USED, used)
+        keep_used()
         offers.pop(a, None)
 
 
@@ -1286,7 +1424,7 @@ def ask_status(a, plan):
         r = tool_run(SIGN_INS[a][1], 20)
     except FileNotFoundError:
         return {"installed": False, "in": False, "how": ""}
-    except subprocess.TimeoutExpired:
+    except (OSError, subprocess.TimeoutExpired):  # there, but it can't be run, or it hangs
         return {"installed": True, "in": None, "how": ""}
     if a != "Claude":
         return {"installed": True, "in": r.returncode == 0, "how": codex_plan() if plan and a == "Codex" and r.returncode == 0 else ""}
@@ -1319,6 +1457,8 @@ def login(a, code=None, cancel=False):
                 p = spawn(SIGN_INS[a][0], subprocess.STDOUT, BROWSER="true")
             except FileNotFoundError:
                 return f"{a} is not installed on this machine."
+            except OSError as e:
+                return f"{a} could not be started: {e.strerror or e}."
             logins[a] = {"proc": p, "text": ""}
             threading.Thread(target=listen, args=(logins[a],), daemon=True).start()
             timer = threading.Timer(900, end, [p])
@@ -1412,12 +1552,8 @@ def keep_logins():
     """Save them, under the lock. The ended ones go, and past 100 the oldest. Returns why it failed, if it did."""
     global tokens
     tokens = dict(sorted(((h, until) for h, until in tokens.items() if until > time.time()), key=lambda x: x[1])[-100:])
-    part = LOGINS.with_suffix(".part")
     try:
-        part.unlink(missing_ok=True)
-        part.touch(mode=0o600)
-        part.write_text(json.dumps(tokens))
-        part.replace(LOGINS)  # in one step: a crash leaves the old file or the new one
+        write(LOGINS, tokens)
     except OSError as e:
         print(f"The logins could not be saved: {e}", flush=True)
         return e.strerror or str(e)
@@ -1675,20 +1811,21 @@ class Page(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    check_all()
-    look_at_all()
-    threading.Thread(target=keep_checking, daemon=True).start()
-    threading.Thread(target=keep_looking, daemon=True).start()
-    ask_engines()
-    sweep()
-    signal.signal(signal.SIGTERM, signal.default_int_handler)  # a plain kill ends it like Ctrl+C
-    server = Server((ARGS.listen, CONFIG["port"]), Page)
-    print(f"Rabble is on http://{'localhost' if ARGS.listen in ('127.0.0.1', '0.0.0.0') else ARGS.listen}:{CONFIG['port']}. The agents may read {FOLDER}. Ctrl+C ends it.", flush=True)
-    if Path(FOLDER).resolve() in (DATA, *DATA.parents):
-        print("That includes the folder with config.json and all chats. Start it from another folder if you don't want that.", flush=True)
     try:
+        signal.signal(signal.SIGTERM, signal.default_int_handler)  # a plain kill ends it like Ctrl+C
+        check_all()
+        look_at_all()
+        threading.Thread(target=every, args=(300, check_all), daemon=True).start()
+        threading.Thread(target=every, args=(LOOK, look_at_all, close_idle), daemon=True).start()
+        threading.Thread(target=every, args=(86400, sweep), daemon=True).start()
+        ask_engines()
+        sweep()
+        server = Server((ARGS.listen, CONFIG["port"]), Page)
+        print(f"Rabble is on http://{'localhost' if ARGS.listen in ('127.0.0.1', '0.0.0.0') else ARGS.listen}:{CONFIG['port']}. The agents may read {FOLDER}. Ctrl+C ends it.", flush=True)
+        if Path(FOLDER).resolve() in (DATA, *DATA.parents):
+            print("That includes the folder with config.json and all chats. Start it from another folder if you don't want that.", flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
-        for c in list(chats.values()):
-            stop(c, *list(c.live))
-        let_go()
+        pass
+    finally:
+        close_all()

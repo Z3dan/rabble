@@ -1,9 +1,11 @@
 """The shared notes of one chat: .md files in one folder, and nothing outside it.
 Both agents get this as a small MCP server (python3 notes.py FOLDER), so they need no write access of their own."""
-import fcntl, json, re, sys, time
+import fcntl, json, os, re, sys, time
 from pathlib import Path
 
 LIMIT = 200_000  # characters in one note
+MOST = 200  # notes the agents can make in one chat
+OLD = 20  # texts kept of a note that an agent wrote anew
 
 
 def path(folder, name):
@@ -87,6 +89,15 @@ def restore(folder, gone):
         old.rename(f)
 
 
+def keep_old(f):
+    """An agent writes a note anew: its old text stays in .replaced beside it, for the same 30 days as a deleted one."""
+    aside = f.parent / ".replaced"
+    aside.mkdir(exist_ok=True)
+    (aside / f"{time.time_ns()} {f.name}").write_bytes(f.read_bytes())
+    for old in sorted(x for x in aside.iterdir() if x.name.partition(" ")[2] == f.name)[:-OLD]:
+        old.unlink()
+
+
 def use(folder, tool, a):
     if tool == "list_notes":
         return "\n".join(n["name"] for n in listing(folder)) or "No notes yet."
@@ -100,6 +111,10 @@ def use(folder, tool, a):
     if tool == "write_note":
         if f.exists() and not a.get("replace"):
             raise ValueError(f"{f.name} exists. Use edit_note to change a part, or replace=true to write all of it anew.")
+        if not f.exists() and len(listing(folder)) >= MOST:
+            raise ValueError(f"This chat has {MOST} notes, more don't fit. Change one that exists.")
+        if f.exists() and len(a["text"]) <= LIMIT:
+            keep_old(f)
         save(f, a["text"])
     else:
         text, old = f.read_text(), a.get("old", "")
@@ -155,4 +170,5 @@ def serve(folder):
 
 
 if __name__ == "__main__":
+    os.umask(0o077)  # for this user alone, like all of Rabble's files
     serve(sys.argv[1])
