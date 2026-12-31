@@ -23,6 +23,7 @@ header{position:relative;z-index:3;display:grid;grid-template-columns:1fr auto 1
 #notesBtn{grid-column:3;justify-self:end;display:flex;align-items:center;gap:8px;border:0;flex:none}#notesBtn:hover,#notesBtn[aria-expanded=true]{background:var(--line)}
 #notes{position:absolute;inset:0 0 0 auto;z-index:2;width:clamp(320px,calc(50vw - 600px),640px);background:var(--bg);border-left:1px solid var(--line);display:flex;flex-direction:column}
 @media(max-width:1840px){#notes{width:min(460px,100%);box-shadow:-12px 0 30px #0008}}
+@media(max-width:460px){#notes:not([hidden])+#room{visibility:hidden}} /* covered: out of reach for the keyboard too */
 .nhead{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line);min-height:61px}.nhead h2{font-size:16px;margin:0;flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.35}.nhead button,.nhead a,.nrow a,.nrow button+button{border:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border-radius:8px;color:var(--text);flex:none}.nhead button:hover,.nhead a:hover,.nrow a:hover,.nrow button:hover{background:var(--up)}
 #nbody{flex:1;overflow-y:auto;padding:12px 16px;overflow-wrap:anywhere;display:flex;flex-direction:column}#nbody>.body{flex:1;cursor:text;border-radius:6px}#nbody>textarea{flex:1;width:100%;min-height:200px;resize:none;border:0;outline:0;padding:0;background:none;color:inherit;font:16px/1.55 ui-monospace,monospace}.ntitle{flex:1;min-width:0}.ntitle~*{margin-left:-6px}#nsay{margin:0;color:var(--quiet);font-size:13px;line-height:1.35}#nsay:empty{display:none}#nsay.bad{color:var(--bad)}.nrow{display:flex;align-items:center;margin:0 -8px}.nrow button:first-child{flex:1;min-width:0;text-align:left;border:0;padding:8px}.undo:empty{display:none}#undoC{padding:0 4px 0 12px}#undo{padding:8px 12px 8px 20px}.undo{display:flex;align-items:center;gap:12px}.undo span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--quiet)}.nrow small{color:var(--quiet);font-size:13px}
 dialog{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0;border:1px solid #5d686c;border-radius:14px;background:var(--bg);color:var(--text);overflow:hidden}dialog::backdrop{background:#000a}
@@ -75,6 +76,7 @@ button{font:inherit;font-size:15px;color:var(--text);background:none;border:1px 
 #done .copy{display:flex;align-items:center;gap:6px;width:fit-content;min-height:36px;padding:0 9px;border:0;margin:2px 0 -12px -9px;color:var(--quiet);font-size:14px}#done .copy:hover{background:var(--up);color:var(--text)}#done>.copy{margin:-26px -9px 10px auto}@media(hover:hover){#done .copy:not(:focus-visible){opacity:0}#done article:hover .copy,#done .me:hover+.copy,#done .copy:hover{opacity:1}}@media(pointer:coarse){#done .copy{min-height:44px}}
 #keep{margin:-10px 0 0 -10px}#keep button{border:0;padding:0 10px;font-size:14px;color:var(--quiet)}#keep button:hover{background:var(--up);color:var(--text)}
 #error{color:var(--bad);margin:0 0 8px}#error:empty{display:none}
+#told{position:absolute;top:0;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
 #locked{padding:20px}#locked::backdrop{background:var(--bg)}#lockE:empty{display:none}
 </style><style id="colours"></style>
 <button id="open" aria-label="Chat list" title="Hide or show the chat list" aria-expanded="false" aria-controls="nav"><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
@@ -84,8 +86,8 @@ button{font:inherit;font-size:15px;color:var(--text);background:none;border:1px 
 <main id="log"><div class="in"><div id="done"></div><div id="live"></div><div id="keep" hidden></div></div></main>
 <form id="f"><p id="error" role="alert"></p><div id="menu" role="listbox" hidden></div>
 <div id="heavy"></div>
-<div class="box"><div id="add" class="files" role="group" aria-label="Files to send"></div><div class="type"><div id="paint" aria-hidden="true"></div><textarea id="text" rows="1" spellcheck="false" aria-label="Message" placeholder="Message, @ picks who answers, / shows commands"></textarea></div>
-<div class="row"><button id="clip" type="button" aria-label="Add pictures or files" title="Add pictures or files"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button><input id="pick" type="file" multiple hidden><div id="to" role="group" aria-label="Who answers"></div><button id="stopAll" type="button" hidden>Stop all</button><button id="send">Send</button></div></div></form></div></div>
+<div class="box"><div id="add" class="files" role="group" aria-label="Files to send"></div><div class="type"><div id="paint" aria-hidden="true"></div><textarea id="text" rows="1" spellcheck="false" aria-label="Message" aria-autocomplete="list" aria-controls="menu" placeholder="Message, @ picks who answers, / shows commands"></textarea></div>
+<div class="row"><button id="clip" type="button" aria-label="Add pictures or files" title="Add pictures or files"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button><input id="pick" type="file" multiple hidden><div id="to" role="group" aria-label="Who answers"></div><button id="stopAll" type="button" hidden>Stop all</button><button id="send">Send</button></div></div></form></div></div><p id="told" role="status"></p>
 <dialog id="set" aria-labelledby="setT"><form id="sf"><div class="nhead"><h2 id="setT">Settings</h2><button type="button" id="setX" aria-label="Close settings"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button></div>
 <div class="sbody"><section><h3>Sign-ins</h3><p class="quiet">The tools’ own sign-ins. In Docker they are Rabble’s alone, else the whole machine shares them.</p><button type="button" id="refreshSigns">Refresh sign-in status</button><div id="signs"><p class="quiet">Checking the sign-ins.</p></div></section>
 <section><h3>Local models</h3><p class="quiet">Any server with an OpenAI-style address: llama.cpp, Ollama, LM Studio, vLLM. It answers to @local, or another name you give it. Servers with the same name count as one: whichever is running answers.</p><div id="own"></div><button type="button" id="addOwn">Add a local model</button></section>
@@ -165,10 +167,15 @@ async function copyText(t){try{await navigator.clipboard.writeText(t);return tru
 const hm=t=>new Date(t*1000).toLocaleTimeString('en-AU',{hour:'numeric',minute:'2-digit'})
 function when(t,now){const a=Math.abs(t-now);return(a>72e3?new Date(t*1000).toLocaleDateString('en-AU',a>5e5?{day:'numeric',month:'short'}:{weekday:'short'})+' ':'')+hm(t)}
 const postJSON=(path,body,more)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),...more}).then(r=>r.json())
-async function post(path,body){try{const d=await postJSON(path,body);$('#error').textContent=d.error||'';return d.error?null:d}catch{$('#error').textContent='Not sent: no connection to the room. Your text is still here.';return null}}
+// A send without an answer may have arrived all the same. unsure: said again once the connection is back
+let unsure=''
+async function post(path,body){unsure='';try{const d=await postJSON(path,body);$('#error').textContent=d.error||'';return d.error?null:d}catch{if(path=='send')unsure='Not confirmed: no answer from the room. Your text is still here. Check the '+(body.chat?'chat':'chat list')+' before you send it again.';$('#error').textContent=unsure||'Not sent: no connection to the room. Your text is still here.';return null}}
 // Chats: the open one is in the address, so a reload or the back button keeps it. '' is a new one, kept from its first message on
-function openChat(id){if(cur!=null){drafts[cur]=T.value;kept[cur]=adding}cur=id;have=[];adding=kept[id]||[];drawAdding();if(location.hash.slice(1)!=id)history.pushState(null,'',id?'#'+id:location.pathname+location.search)
-count=-1;for(const n in drawn)undraw(n);$('#done').replaceChildren();$('#keep').hidden=true;$('#error').textContent='';leave();E=null;note=null;gone=null;notes=[];T.value=drafts[id]||'';ready=false;typed();drawer(false);$('#log').scrollTop=1e9;tick()}
+// moves: how often you went to another chat, for a file that is still being read
+let moves=0
+function openChat(id){const from=cur??id;drafts[from]=T.value;kept[from]=adding;if(cur!=null)moves++;cur=id;have=[];adding=kept[id]||[];drawAdding();if(location.hash.slice(1)!=id)history.pushState(null,'',id?'#'+id:location.pathname+location.search)
+count=-1;for(const n in drawn)undraw(n);$('#done').replaceChildren();$('#keep').hidden=true;$('#error').textContent=unsure=$('#told').textContent='';$('#stopAll').hidden=true;$('#heavy').replaceChildren();heavyShown=''
+leave();E=null;note=null;gone=null;notes=[];drawnNotes='';drawNotes();$('#nbody').replaceChildren();drawnNotes='';T.value=drafts[id]||'';ready=false;typed();drawer(false);$('#log').scrollTop=1e9;tick()}
 // The three lines hide or show the list. It lies over the page, so the chat never moves. Room beside the chat: it stays as you left it. Else it closes again on a click
 const narrow=matchMedia('(max-width:1740px)'),shownNow=()=>narrow.matches?$('#nav').classList.contains('show'):!document.body.classList.contains('folded')
 function drawer(on){$('#nav').classList.toggle('show',on);label()}
@@ -259,21 +266,24 @@ $('#nbody').replaceChildren(...(notes.length?notes.map(n=>{const d=el('div','nro
 function showNote(n){leave();E=null;note=n;if(n)gone=null;return drawNotes().then(()=>N.querySelector('button')?.focus())}
 function openNotes(on){if(!on){leave();E=null;gone=null;undoLine()}N.hidden=!on;$('#notesBtn').setAttribute('aria-expanded',on);if(on){drawnNotes='';drawNotes()}else $('#notesBtn').focus()}
 $('#notesBtn').onclick=()=>openNotes(N.hidden)
-let timer
+let timer,asks=0
 // Only the messages it doesn't have yet are sent. mine: the ones it had when it asked
-async function tick(){clearTimeout(timer);const at=cur,mine=have;let busy=false;try{const r=await fetch('state?chat='+(cur||'')+(mine.length?'&have='+mine.length+'&last='+mine.at(-1).at:''));if(r.status==401){if(!LOCKED.open){LOCKED.showModal();$('#set').close()}clearTimeout(timer);timer=setTimeout(tick,3000);return}const s=await r.json();if(at!==cur)return
+// A newer question makes the answer to an older one void
+async function tick(){clearTimeout(timer);const ask=++asks,mine=have;let busy=false;try{const r=await fetch('state?chat='+(cur||'')+(mine.length?'&have='+mine.length+'&last='+mine.at(-1).at:''));if(ask!=asks)return;if(r.status==401){if(!LOCKED.open){LOCKED.showModal();$('#set').close()}timer=setTimeout(tick,3000);return}const s=await r.json();if(ask!=asks)return
 if(r.ok&&LOCKED.open){LOCKED.close();for(const e of pendingNotes)saveNote(e)}
 have=s.messages=[...mine.slice(0,s.have),...s.messages]
 if(cur===undefined)return openChat(s.chats[0]?.id||'');if(cur&&!s.chat)return openChat('');list(s);const had=AGENTS;setAgents(Object.keys(s.agents));setColours(s.colours);if(had!=AGENTS){paint();last=inOrder(last);if(!count)count=-1}
-const told=$('#error').textContent;if(offline||/ still answering\. Wait/.test(told)&&!Object.keys(s.agents).some(n=>told.includes(n)&&s.agents[n].state!='idle')){offline=false;$('#error').textContent=''}
+const told=$('#error').textContent;if(offline||/ still answering\. Wait/.test(told)&&!Object.keys(s.agents).some(n=>told.includes(n)&&s.agents[n].state!='idle')){offline=false;$('#error').textContent=unsure}
 const L=$('#log'),end=L.scrollHeight-L.scrollTop-L.clientHeight<90
-if(count<0||s.messages.length<count||s.messages[0]?.at!=first){count=0;first=s.messages[0]?.at;$('#done').replaceChildren(...(s.messages.length?[]:[el('p','empty','No messages in this chat yet. Type @ to pick who answers.')]))}
+// For a screen reader: who wrote something new, not the whole text. Nothing when a chat opens
+if(ready&&s.messages.length>mine.length)$('#told').textContent=[...new Set(s.messages.slice(mine.length).filter(m=>m.who!='User').map(m=>m.who=='Room'?m.text:'New message from '+m.who))].join('. ')
+if(count<0||mine.length&&!s.have||s.messages.length<count||s.messages[0]?.at!=first){count=0;first=s.messages[0]?.at;$('#done').replaceChildren(...(s.messages.length?[]:[el('p','empty','No messages in this chat yet. Type @ to pick who answers.')]))}
 {const e=$('#done .empty');if(e)e.hidden=!AGENTS.length}
 for(;count<s.messages.length;count++){const m=s.messages[count];$('#done').append(msg(m));if(m.to)last=m.to}
 for(const n in drawn)if((s.agents[n]?.state||'idle')=='idle')undraw(n)
 for(const n in s.agents)if(s.agents[n].state!='idle'){busy=true;liveMsg(n,s.agents[n],s.now)};if(!busy&&document.activeElement==$('#stopAll'))T.focus();$('#stopAll').hidden=!busy
 said={name:s.chats.find(c=>c.id==s.chat)?.name||'Chat',you:s.you&&s.you!='the user'?s.you:'You',list:s.messages.filter(m=>['message','stopped'].includes(m.kind)&&m.who!='Room'&&(m.text.trim()||m.files?.length))};$('#keep').hidden=busy||!said.list.length;usage(s);heavy(s);notes=s.notes;drawNotes(s.now)
-if(end)L.scrollTop=L.scrollHeight;if(!ready){ready=true;if(!T.value)pickNames(inOrder(last))}who()}catch(e){offline=true;$('#error').textContent='No connection to the room. What you see may be old.'}clearTimeout(timer);timer=setTimeout(tick,busy?200:1000)}
+if(end)L.scrollTop=L.scrollHeight;if(!ready){ready=true;if(!T.value)pickNames(inOrder(last))}who()}catch(e){if(ask!=asks)return;offline=true;$('#error').textContent='No connection to the room. What you see may be old.'}timer=setTimeout(tick,busy?200:1000)}
 // Who answers: the names in the message, so the buttons always match the text
 function to(v=T.value){return inOrder([...v.matchAll(AT)].flatMap(m=>named(m[2])))}
 function who(){for(const b of $('#to').children)b.setAttribute('aria-pressed',to().includes(b.className))}
@@ -292,9 +302,10 @@ const seen=new Set,o=[];for(const a of who){const c=offers[a].commands.find(c=>c
 const l=c.name=='model'?offers[a].models.map(x=>[x.id,x.name]):c.name=='effort'?[...new Set(offers[a].models.flatMap(x=>x.efforts))].map(x=>[x,'']):c.options.map(x=>[x,''])
 for(const[v,t]of l)if(!seen.has(v)){seen.add(v);o.push({show:v,about:t,put:v,cut:/\S*$/,key:(v+' '+t).toLowerCase()})}}
 const v=m[2].toLowerCase();return seen.has(m[2])?[]:o.filter(x=>x.key.includes(v))}
-function menu(){found=T.selectionStart==T.selectionEnd?choices(T.value.slice(0,T.selectionStart)):[];pick=Math.min(pick,Math.max(found.length-1,0));M.hidden=!found.length
-M.replaceChildren(...found.map((f,i)=>{const d=el('div','',f.show);d.setAttribute('role','option');d.setAttribute('aria-selected',i==pick);if(f.hint)d.append(el('span','hint',' '+f.hint));if(f.about)d.append(el('small','',f.about));d.onmousedown=e=>{e.preventDefault();put(f)};return d}))
-M.children[pick]?.scrollIntoView({block:'nearest'})}
+function menu(){found=T.selectionStart==T.selectionEnd?choices(T.value.slice(0,T.selectionStart)):[];pick=Math.min(pick,Math.max(found.length-1,0));if(!found.length)return closeMenu();M.hidden=false
+M.replaceChildren(...found.map((f,i)=>{const d=el('div','',f.show);d.id='menu'+i;d.setAttribute('role','option');d.setAttribute('aria-selected',i==pick);if(f.hint)d.append(el('span','hint',' '+f.hint));if(f.about)d.append(el('small','',f.about));d.onmousedown=e=>{e.preventDefault();put(f)};return d}))
+T.setAttribute('aria-activedescendant','menu'+pick);M.children[pick].scrollIntoView({block:'nearest'})}
+function closeMenu(){M.hidden=true;T.removeAttribute('aria-activedescendant')}
 function put(f){if(f.only){pick=0;return pickNames([f.only])}const c=T.selectionStart,b=T.value.slice(0,c).replace(f.cut,()=>f.put);T.value=b+T.value.slice(c).trimStart();T.setSelectionRange(b.length,b.length);pick=0;typed()}
 // The box's own text is invisible: the same text behind it carries the colours and sets the height
 function paint(){const p=$('#paint');p.replaceChildren();names(p,T.value+'\n');p.scrollTop=T.scrollTop}
@@ -313,20 +324,20 @@ T.onbeforeinput=()=>was=T.value
 T.oninput=()=>{const v=T.value,c=T.selectionStart,n=was.length-v.length
 if(n>0&&was.slice(0,c)+was.slice(c+n)==v){let a=c,b=c+n;for(const[x,,z]of spans(was))if(x<c+n&&z>c){a=Math.min(a,x);b=Math.max(b,z)}
 if(b-a>n){T.value=was.slice(0,a)+was.slice(b);T.setSelectionRange(a,a)}}
-pick=0;typed()};T.onblur=()=>M.hidden=true;T.onclick=menu
-T.onkeydown=e=>{const c=T.selectionStart
+pick=0;typed()};T.onblur=closeMenu;T.onclick=menu
+T.onkeydown=e=>{if(e.isComposing)return;const c=T.selectionStart // while composing, the keys belong to the input method
 if((e.key=='ArrowLeft'||e.key=='ArrowRight')&&c==T.selectionEnd&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey){const left=e.key=='ArrowLeft',x=spans(T.value).find(([a,b])=>left?a<c&&c<=b:a<=c&&c<b);if(x){e.preventDefault();const p=x[left?0:1];T.setSelectionRange(p,p);return menu()}}
 if(!M.hidden){if(e.key=='ArrowDown'||e.key=='ArrowUp'){e.preventDefault();pick=(pick+(e.key=='ArrowDown'?1:found.length-1))%found.length;return menu()}
-if(e.key=='Enter'||e.key=='Tab'){e.preventDefault();return put(found[pick])}if(e.key=='Escape'){M.hidden=true;return}}
-if(e.key=='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#f').requestSubmit()}}
+if(e.key=='Enter'||e.key=='Tab'&&!e.shiftKey){e.preventDefault();return put(found[pick])}if(e.key=='Escape')return closeMenu()}
+if(e.key=='Enter'&&!e.shiftKey){e.preventDefault();$('#f').requestSubmit()}}
 let sending=false,readingFiles=0
 // Files wait here until the message is sent. Pick them, paste them or drop them on the page
 function drawAdding(){$('#add').replaceChildren(...adding.map(f=>{const d=el('div','file'+(/^data:image\/(png|jpeg|gif|webp)/.test(f.url)?' pic':'')),x=small('Remove '+f.name,'M5 5l10 10M15 5L5 15',()=>{adding=adding.filter(y=>y!=f);drawAdding();T.focus()})
 if(d.classList.contains('pic')){const i=el('img');i.src=f.url;i.alt='';d.append(i)}d.append(about(f),x);return d}))}
-async function addFiles(l){const at=cur,say=t=>$('#error').textContent=t,fits=f=>{if(adding.length<100&&adding.reduce((n,x)=>n+x.size,0)+f.size<=3e7)return true;say(f.name+' was not added: one message takes at most 100 files and 30 MB.');return false}
+async function addFiles(l){const at=moves,say=t=>$('#error').textContent=t,fits=f=>{if(adding.length<100&&adding.reduce((n,x)=>n+x.size,0)+f.size<=3e7)return true;say(f.name+' was not added: one message takes at most 100 files and 30 MB.');return false}
 readingFiles++;$('#send').disabled=true
 try{say('');for(const f of l){if(!fits(f))continue
-const url=await new Promise(done=>{const r=new FileReader;r.onloadend=()=>done(r.result);r.readAsDataURL(f)});if(at!==cur)return;if(url==null){say(f.name+' could not be read. A folder can\'t be added.');continue}if(!fits(f))continue
+const url=await new Promise(done=>{const r=new FileReader;r.onloadend=()=>done(r.result);r.readAsDataURL(f)});if(at!==moves)return;if(url==null){say(f.name+' could not be read. A folder can\'t be added.');continue}if(!fits(f))continue
 adding=[...adding,{name:f.name||'picture.png',size:f.size,url}];drawAdding()}if(!LOCKED.open&&matchMedia('(pointer:fine)').matches)T.focus()}
 finally{if(!--readingFiles)$('#send').disabled=false}}
 $('#stopAll').onclick=()=>post('stop',{chat:cur,all:true})
@@ -335,7 +346,7 @@ T.onpaste=e=>{const l=[...e.clipboardData.files];if(l.length&&!e.clipboardData.g
 const drops=e=>e.dataTransfer?.types.includes('Files')&&!SET.open&&!LOCKED.open
 document.addEventListener('dragover',e=>{if(drops(e)){e.preventDefault();$('#f').classList.add('drop')}});document.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('#f').classList.remove('drop')})
 document.addEventListener('drop',e=>{$('#f').classList.remove('drop');if(drops(e)){e.preventDefault();addFiles([...e.dataTransfer.files])}})
-$('#f').onsubmit=async e=>{e.preventDefault();if(sending||readingFiles||LOCKED.open)return;if(!to().length){$('#error').textContent='Pick who answers first: write @ and a name, or press one.';return}if(!T.value.replace(AT,'').trim()&&!adding.length){$('#error').textContent='Write a message first.';return}sending=true;const v=T.value,names=to(),from=cur,sent=adding;if(sent.length)$('#send').textContent='Sending';const d=await post('send',{chat:cur,text:v,to:names,files:sent.map(f=>({name:f.name,data:f.url.slice(f.url.indexOf(',')+1)}))});$('#send').textContent='Send';if(d&&from===cur){if(!cur){cur=d.chat;history.replaceState(null,'','#'+cur);delete drafts[''];delete kept['']}adding=adding.filter(f=>!sent.includes(f));drawAdding();if(T.value==v){T.value='';pickNames(names)}$('#log').scrollTop=1e9;tick()}sending=false}
+$('#f').onsubmit=async e=>{e.preventDefault();if(sending||readingFiles||LOCKED.open)return;if(!to().length){$('#error').textContent='Pick who answers first: write @ and a name, or press one.';return}if(!T.value.replace(AT,'').trim()&&!adding.length){$('#error').textContent='Write a message first.';return}sending=true;const v=T.value,names=to(),from=cur,sent=adding;if(sent.length)$('#send').textContent='Sending';const d=await post('send',{chat:cur,text:v,to:names,files:sent.map(f=>({name:f.name,data:f.url.slice(f.url.indexOf(',')+1)}))});$('#send').textContent='Send';if(d&&from===cur){if(!cur){cur=d.chat;history.replaceState(null,'','#'+cur);delete drafts[''];delete kept['']}adding=adding.filter(f=>!sent.includes(f));drawAdding();if(T.value==v){T.value='';pickNames(names)}$('#log').scrollTop=1e9;tick()}else if(d){if(drafts[from]==v)delete drafts[from];kept[from]=(kept[from]||[]).filter(f=>!sent.includes(f))}sending=false}
 // Settings: sign-ins run each tool's own sign-in and count straight away, the rest counts after Save
 const SET=$('#set'),labelled=(t,i)=>{const l=el('label','',t);l.append(i);return l},input=(v,ph)=>{const i=el('input');i.value=v||'';i.placeholder=ph||'';i.autocomplete='off';i.spellcheck=false;return i},button=(t,fn)=>{const b=el('button','',t);b.type='button';b.onclick=fn;return b}
 $('#keep').append(button('Save transcript',()=>{const a=el('a');a.href=URL.createObjectURL(new Blob([transcript()],{type:'text/markdown'}));a.download=(said.name.replace(/[^\p{L}\p{N}_-]+/gu,' ').trim().slice(0,60).trim()||'chat')+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e4)}))

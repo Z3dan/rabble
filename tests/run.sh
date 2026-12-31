@@ -23,7 +23,7 @@ one() {
 
 port=${PORT:-8470} jobs='' failed=0 room=$(($(getconf _NPROCESSORS_ONLN) * 2)) running=0
 finish() { for j in $jobs; do wait "$j" || failed=1; done; jobs='' running=0; }
-for t in ${*:-chats list commands buttons names notes rename edit settings files delete heavy gemini keep open transcript faults login links guard guess trouble}; do
+for t in ${*:-chats list commands buttons names notes rename edit settings files delete heavy gemini keep open transcript faults login links guard guess trouble page}; do
   [ $running -lt $room ] || finish
   port=$((port + 1)) running=$((running + 1)); one "$t" $port & jobs="$jobs $!"
 done
