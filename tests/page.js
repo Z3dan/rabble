@@ -12,7 +12,7 @@ await p.fill('#text','@claude typed early');await p.setInputFiles('#pick',file);
 ok('text typed before the first answer stays',await text(p)=='@claude typed early',await text(p));ok('and the file',await files(p)==1);await p.context().close()}
 {let go;const held=new Promise(f=>go=f),p=await open('',undefined,async p=>{await p.addInitScript(()=>{const read=FileReader.prototype.readAsDataURL;FileReader.prototype.readAsDataURL=function(f){setTimeout(()=>read.call(this,f),1500)}});await p.route('**/state*',async r=>{await held;await r.continue()})});
 await p.setInputFiles('#pick',file);go();await ready(p);await W(2000);ok('a file still being read then is added too',await files(p)==1);
-await p.setInputFiles('#pick',file);await p.click('#new');await W(2000);ok('but not to another chat',await files(p)==0);await p.context().close()}
+await p.setInputFiles('#pick',file);await p.click('#new');await W(2000);ok('but not to another chat',await files(p)==0);await p.setInputFiles('#pick',file);await p.click('#chats [data-id="first"]');await W(300);await p.click('#new');await W(2000);ok('but still when you come back in time',await files(p)==1);await p.context().close()}
 
 // 2. Another chat opens slowly: nothing of the old one is left to press
 const A=(await post('send',{chat:'',text:'@claude HEAVY one',to:['Claude']})).chat;await idle(A);
@@ -32,6 +32,11 @@ ok('Stop all of one chat never stops another',Object.values((await state(two)).a
 ok('a lost answer is not called "Not sent"',!/^Not sent/.test(said)&&/before you send it again/.test(said),said);ok('the text is still there',await text(p)=='@claude lost answer');
 await p.route('**/state*',r=>r.abort());await p.waitForSelector('text=No connection to the room');await p.unroute('**/state*');await until(async()=>!/No connection/.test(await p.textContent('#error')));ok('and it says so again once reconnected',/before you send it again/.test(await p.textContent('#error')),await p.textContent('#error'));
 await p.unroute('**/send');await p.fill('#text','@claude next one');await p.keyboard.press('Enter');await until(async()=>!await text(p).then(t=>/next/.test(t)));ok('until the next message is sent',!await p.textContent('#error'));await idle('first');await p.context().close()}
+{const p=await open('#first');await ready(p);const blip=async()=>{await p.route('**/state*',r=>r.abort());await p.waitForSelector('text=No connection to the room');await p.unroute('**/state*');await until(async()=>!/No connection/.test(await p.textContent('#error')))},said=()=>p.textContent('#error');
+let go;const held=new Promise(f=>go=f);await p.route('**/send',async r=>{await r.fetch();await held;await r.abort()});await p.fill('#text','@claude lost while away');await p.keyboard.press('Enter');await until(async()=>await count('first','lost while away')==1);await p.click('#chats [data-id="'+A+'"]');await ready(p);go();await until(said);
+ok('lost while you are in another chat: says which',/another chat/.test(await said())&&!/still here/.test(await said()),await said());await blip();ok('and does not come back there',!await said(),await said());
+await p.click('#chats [data-id="first"]');await ready(p);await W(300);ok('it waits in its own chat, with the text',/before you send it again/.test(await said())&&/lost while away/.test(await text(p)),await said());
+await p.fill('#text','@codex ');await blip();ok('and is gone once the text is',!await said(),await said());await idle('first');await p.context().close()}
 
 // 4. You open another chat before the room confirms
 {const p=await open('#first');await ready(p);let go;const held=new Promise(f=>go=f);await p.route('**/send',async r=>{const a=await r.fetch();await held;await r.fulfill({response:a})});

@@ -167,15 +167,15 @@ async function copyText(t){try{await navigator.clipboard.writeText(t);return tru
 const hm=t=>new Date(t*1000).toLocaleTimeString('en-AU',{hour:'numeric',minute:'2-digit'})
 function when(t,now){const a=Math.abs(t-now);return(a>72e3?new Date(t*1000).toLocaleDateString('en-AU',a>5e5?{day:'numeric',month:'short'}:{weekday:'short'})+' ':'')+hm(t)}
 const postJSON=(path,body,more)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),...more}).then(r=>r.json())
-// A send without an answer may have arrived all the same. unsure: said again once the connection is back
-let unsure=''
-async function post(path,body){unsure='';try{const d=await postJSON(path,body);$('#error').textContent=d.error||'';return d.error?null:d}catch{if(path=='send')unsure='Not confirmed: no answer from the room. Your text is still here. Check the '+(body.chat?'chat':'chat list')+' before you send it again.';$('#error').textContent=unsure||'Not sent: no connection to the room. Your text is still here.';return null}}
+// A send without an answer may have arrived all the same. unsure: the text, for each chat. Its line belongs to that chat, for as long as the text is in the box
+const unsure={},bare=t=>t.replace(AT,'').trim(),notSure=()=>cur in unsure&&(bare(T.value)||adding.length)&&bare(T.value)==bare(unsure[cur])?'Not confirmed: no answer from the room. Your text is still here. Check the '+(cur?'chat':'chat list')+' before you send it again.':''
+async function post(path,body){if(path=='send')delete unsure[body.chat];try{const d=await postJSON(path,body);$('#error').textContent=d.error||'';return d.error?null:d}catch{if(path=='send')unsure[body.chat]=body.text;$('#error').textContent=path!='send'?'Not sent: no connection to the room. Your text is still here.':body.chat===cur?notSure():'Not confirmed: no answer from the room to your message in another chat. Check that chat before you send it again.';return null}}
 // Chats: the open one is in the address, so a reload or the back button keeps it. '' is a new one, kept from its first message on
 // moves: how often you went to another chat, for a file that is still being read
 let moves=0
 function openChat(id){const from=cur??id;drafts[from]=T.value;kept[from]=adding;if(cur!=null)moves++;cur=id;have=[];adding=kept[id]||[];drawAdding();if(location.hash.slice(1)!=id)history.pushState(null,'',id?'#'+id:location.pathname+location.search)
-count=-1;for(const n in drawn)undraw(n);$('#done').replaceChildren();$('#keep').hidden=true;$('#error').textContent=unsure=$('#told').textContent='';$('#stopAll').hidden=true;$('#heavy').replaceChildren();heavyShown=''
-leave();E=null;note=null;gone=null;notes=[];drawnNotes='';drawNotes();$('#nbody').replaceChildren();drawnNotes='';T.value=drafts[id]||'';ready=false;typed();drawer(false);$('#log').scrollTop=1e9;tick()}
+count=-1;for(const n in drawn)undraw(n);$('#done').replaceChildren();$('#keep').hidden=true;$('#told').textContent='';$('#stopAll').hidden=true;$('#heavy').replaceChildren();heavyShown=''
+leave();E=null;note=null;gone=null;notes=[];drawnNotes='';drawNotes();$('#nbody').replaceChildren();drawnNotes='';T.value=drafts[id]||'';$('#error').textContent=notSure();ready=false;typed();drawer(false);$('#log').scrollTop=1e9;tick()}
 // The three lines hide or show the list. It lies over the page, so the chat never moves. Room beside the chat: it stays as you left it. Else it closes again on a click
 const narrow=matchMedia('(max-width:1740px)'),shownNow=()=>narrow.matches?$('#nav').classList.contains('show'):!document.body.classList.contains('folded')
 function drawer(on){$('#nav').classList.toggle('show',on);label()}
@@ -273,7 +273,7 @@ async function tick(){clearTimeout(timer);const ask=++asks,mine=have;let busy=fa
 if(r.ok&&LOCKED.open){LOCKED.close();for(const e of pendingNotes)saveNote(e)}
 have=s.messages=[...mine.slice(0,s.have),...s.messages]
 if(cur===undefined)return openChat(s.chats[0]?.id||'');if(cur&&!s.chat)return openChat('');list(s);const had=AGENTS;setAgents(Object.keys(s.agents));setColours(s.colours);if(had!=AGENTS){paint();last=inOrder(last);if(!count)count=-1}
-const told=$('#error').textContent;if(offline||/ still answering\. Wait/.test(told)&&!Object.keys(s.agents).some(n=>told.includes(n)&&s.agents[n].state!='idle')){offline=false;$('#error').textContent=unsure}
+const told=$('#error').textContent;if(offline||/ still answering\. Wait/.test(told)&&!Object.keys(s.agents).some(n=>told.includes(n)&&s.agents[n].state!='idle')){offline=false;$('#error').textContent=notSure()}
 const L=$('#log'),end=L.scrollHeight-L.scrollTop-L.clientHeight<90
 // For a screen reader: who wrote something new, not the whole text. Nothing when a chat opens
 if(ready&&s.messages.length>mine.length)$('#told').textContent=[...new Set(s.messages.slice(mine.length).filter(m=>m.who!='User').map(m=>m.who=='Room'?m.text:'New message from '+m.who))].join('. ')
@@ -334,10 +334,10 @@ let sending=false,readingFiles=0
 // Files wait here until the message is sent. Pick them, paste them or drop them on the page
 function drawAdding(){$('#add').replaceChildren(...adding.map(f=>{const d=el('div','file'+(/^data:image\/(png|jpeg|gif|webp)/.test(f.url)?' pic':'')),x=small('Remove '+f.name,'M5 5l10 10M15 5L5 15',()=>{adding=adding.filter(y=>y!=f);drawAdding();T.focus()})
 if(d.classList.contains('pic')){const i=el('img');i.src=f.url;i.alt='';d.append(i)}d.append(about(f),x);return d}))}
-async function addFiles(l){const at=moves,say=t=>$('#error').textContent=t,fits=f=>{if(adding.length<100&&adding.reduce((n,x)=>n+x.size,0)+f.size<=3e7)return true;say(f.name+' was not added: one message takes at most 100 files and 30 MB.');return false}
+async function addFiles(l){const at=cur,m=moves,say=t=>$('#error').textContent=t,fits=f=>{if(adding.length<100&&adding.reduce((n,x)=>n+x.size,0)+f.size<=3e7)return true;say(f.name+' was not added: one message takes at most 100 files and 30 MB.');return false}
 readingFiles++;$('#send').disabled=true
 try{say('');for(const f of l){if(!fits(f))continue
-const url=await new Promise(done=>{const r=new FileReader;r.onloadend=()=>done(r.result);r.readAsDataURL(f)});if(at!==moves)return;if(url==null){say(f.name+' could not be read. A folder can\'t be added.');continue}if(!fits(f))continue
+const url=await new Promise(done=>{const r=new FileReader;r.onloadend=()=>done(r.result);r.readAsDataURL(f)});if(at!==cur&&m!=moves)return;if(url==null){say(f.name+' could not be read. A folder can\'t be added.');continue}if(!fits(f))continue
 adding=[...adding,{name:f.name||'picture.png',size:f.size,url}];drawAdding()}if(!LOCKED.open&&matchMedia('(pointer:fine)').matches)T.focus()}
 finally{if(!--readingFiles)$('#send').disabled=false}}
 $('#stopAll').onclick=()=>post('stop',{chat:cur,all:true})
