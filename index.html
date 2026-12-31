@@ -22,8 +22,10 @@ header{position:relative;z-index:3;display:grid;grid-template-columns:1fr auto 1
 .use .at{font-weight:600}.model{max-width:200px;text-align:left;line-height:1.25}.model span,.model small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.model small{font-size:12px}.use svg{width:32px;height:32px;display:block}.use circle{fill:none;stroke:var(--line);stroke-width:3}.use .arc{stroke:var(--c);stroke-linecap:round}.use .high .arc{stroke:var(--bad)}.use text{fill:var(--text);font-size:10px;text-anchor:middle}
 #notesBtn{grid-column:3;justify-self:end;display:flex;align-items:center;gap:8px;border:0;flex:none}#notesBtn:hover,#notesBtn[aria-expanded=true]{background:var(--line)}
 #notes{position:absolute;inset:0 0 0 auto;z-index:2;width:clamp(320px,calc(50vw - 600px),640px);background:var(--bg);border-left:1px solid var(--line);display:flex;flex-direction:column}
-@media(max-width:1840px){#notes{width:min(460px,100%);box-shadow:-12px 0 30px #0008}}
-@media(max-width:460px){#notes:not([hidden])+#room{visibility:hidden}} /* covered: out of reach for the keyboard too */
+/* Too narrow for the notes in the margin: the chat makes room for them. The list keeps its place where it stays open */
+@media(max-width:1840px){#notes{width:min(460px,50%)}#notes:not([hidden])+#room{margin-right:min(460px,50%)}}
+@media(min-width:1741px) and (max-width:1840px){body:not(.folded) #notes:not([hidden])+#room{margin-left:270px}}
+@media(max-width:800px){#notes{width:100%;border:0}#notes:not([hidden])+#room{margin:0;visibility:hidden}} /* covered: out of reach for the keyboard too */
 .nhead{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line);min-height:61px}.nhead h2{font-size:16px;margin:0;flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.35}.nhead button,.nhead a,.nrow a,.nrow button+button{border:0;width:44px;height:44px;padding:0;display:grid;place-items:center;border-radius:8px;color:var(--text);flex:none}.nhead button:hover,.nhead a:hover,.nrow a:hover,.nrow button:hover{background:var(--up)}
 #nbody{flex:1;overflow-y:auto;padding:12px 16px;overflow-wrap:anywhere;display:flex;flex-direction:column}#nbody>.body{flex:1;cursor:text;border-radius:6px}#nbody>textarea{flex:1;width:100%;min-height:200px;resize:none;border:0;outline:0;padding:0;background:none;color:inherit;font:16px/1.55 ui-monospace,monospace}.ntitle{flex:1;min-width:0}.ntitle~*{margin-left:-6px}#nsay{margin:0;color:var(--quiet);font-size:13px;line-height:1.35}#nsay:empty{display:none}#nsay.bad{color:var(--bad)}.nrow{display:flex;align-items:center;margin:0 -8px}.nrow button:first-child{flex:1;min-width:0;text-align:left;border:0;padding:8px}.undo:empty{display:none}#undoC{padding:0 4px 0 12px}#undo{padding:8px 12px 8px 20px}.undo{display:flex;align-items:center;gap:12px}.undo span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--quiet)}.nrow small{color:var(--quiet);font-size:13px}
 dialog{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0;border:1px solid #5d686c;border-radius:14px;background:var(--bg);color:var(--text);overflow:hidden}dialog::backdrop{background:#000a}
@@ -173,6 +175,10 @@ async function post(path,body){if(path=='send')delete unsure[body.chat];try{cons
 // Chats: the open one is in the address, so a reload or the back button keeps it. '' is a new one, kept from its first message on
 // moves: how often you went to another chat, for a file that is still being read
 let moves=0
+// The open chat was deleted on another device: what you had not sent goes along to the new chat, after what waits there
+function chatGone(){const id=cur,t=T.value,f=adding,w=drafts['']||'',some=bare(t)||f.length||readingFiles
+if(some){drafts['']=bare(t)&&bare(w)?w+'\n\n'+t:bare(w)?w:t;kept['']=[...kept['']||[],...f]}
+openChat('');if(some){moves--;delete drafts[id];delete kept[id];$('#error').textContent='That chat is gone. What you had not sent is now here, in a new chat.'}}
 function openChat(id){const from=cur??id;drafts[from]=T.value;kept[from]=adding;if(cur!=null)moves++;cur=id;have=[];adding=kept[id]||[];drawAdding();if(location.hash.slice(1)!=id)history.pushState(null,'',id?'#'+id:location.pathname+location.search)
 count=-1;for(const n in drawn)undraw(n);$('#done').replaceChildren();$('#keep').hidden=true;$('#told').textContent='';$('#stopAll').hidden=true;$('#heavy').replaceChildren();heavyShown=''
 leave();E=null;note=null;gone=null;notes=[];drawnNotes='';drawNotes();$('#nbody').replaceChildren();drawnNotes='';T.value=drafts[id]||'';$('#error').textContent=notSure();ready=false;typed();drawer(false);$('#log').scrollTop=1e9;tick()}
@@ -186,7 +192,8 @@ try{if(localStorage.roomFolded)document.body.classList.add('folded')}catch{}labe
 const undoRow=(done,bad,undo)=>[el('span','',bad||done),...(bad?[]:[button('Undo',undo)])]
 function openKeeping(id){const s=shownNow();openChat(id);if(narrow.matches)drawer(s)}
 function undoChat(c,bad){$('#undoC').replaceChildren(...(c?undoRow('Chat deleted',bad,async()=>{if(await post('chat/undo',{chat:c.id})){undoChat();openKeeping(c.id)}else undoChat(c,$('#error').textContent)}):[]))}
-async function dropChat(c){if(c.id==cur){leave();E=null}const i=[...$('#chats').children].findIndex(r=>r.firstChild.dataset.id==c.id),d=await post('chat/delete',{chat:c.id});if(!d){undoChat(c,$('#error').textContent);$('#error').textContent='';return}
+let dropping // the chat this page is deleting: it opens the next one itself
+async function dropChat(c){if(c.id==cur){leave();E=null}const i=[...$('#chats').children].findIndex(r=>r.firstChild.dataset.id==c.id),d=await post('chat/delete',{chat:dropping=c.id});dropping=null;if(!d){undoChat(c,$('#error').textContent);$('#error').textContent='';return}
 const rows=[...$('#chats').children],next=(rows[i+1]||rows[i-1])?.firstChild.dataset.id||'';undoChat(c);if(c.id==cur)openKeeping(next);else await tick();$('#undoC button')?.focus()}
 // Double-click a name to change it. The first click may already have opened or redrawn something, so the second one counts by its place
 let again=null,shut,naming=false
@@ -264,7 +271,7 @@ const a=getLink(note);const title=el('div','ntitle');title.append(el('h2','',not
 note=null;$('#nbody').dataset.name='';noteSay('');$('.nhead').replaceChildren(el('h2','','Notes'),close)
 $('#nbody').replaceChildren(...(notes.length?notes.map(n=>{const d=el('div','nrow'),b=el('button'),a=getLink(n.name);b.type='button';b.append(el('span','',n.name),el('small','',when(n.at,now||Date.now()/1000)));b.title=n.name+'\nDouble-click to rename';b.onclick=e=>{const shown=showNote(n.name);twice(e,()=>shown.then(()=>nameNote(n.name)))};b.onkeydown=e=>{if(e.key=='F2')showNote(n.name).then(()=>nameNote(n.name))};d.append(b,bin(n.name,'note '+n.name,()=>dropNote(n.name)),a);return d}):[el('p','empty','No notes in this chat yet. Ask one of them to write something down.')]))}
 function showNote(n){leave();E=null;note=n;if(n)gone=null;return drawNotes().then(()=>N.querySelector('button')?.focus())}
-function openNotes(on){if(!on){leave();E=null;gone=null;undoLine()}N.hidden=!on;$('#notesBtn').setAttribute('aria-expanded',on);if(on){drawnNotes='';drawNotes()}else $('#notesBtn').focus()}
+function openNotes(on){const L=$('#log'),end=L.scrollHeight-L.scrollTop-L.clientHeight<90;if(!on){leave();E=null;gone=null;undoLine()}N.hidden=!on;if(end)L.scrollTop=L.scrollHeight;$('#notesBtn').setAttribute('aria-expanded',on);if(on){drawnNotes='';drawNotes()}else $('#notesBtn').focus()}
 $('#notesBtn').onclick=()=>openNotes(N.hidden)
 let timer,asks=0
 // Only the messages it doesn't have yet are sent. mine: the ones it had when it asked
@@ -272,7 +279,7 @@ let timer,asks=0
 async function tick(){clearTimeout(timer);const ask=++asks,mine=have;let busy=false;try{const r=await fetch('state?chat='+(cur||'')+(mine.length?'&have='+mine.length+'&last='+mine.at(-1).at:''));if(ask!=asks)return;if(r.status==401){if(!LOCKED.open){LOCKED.showModal();$('#set').close()}timer=setTimeout(tick,3000);return}const s=await r.json();if(ask!=asks)return
 if(r.ok&&LOCKED.open){LOCKED.close();for(const e of pendingNotes)saveNote(e)}
 have=s.messages=[...mine.slice(0,s.have),...s.messages]
-if(cur===undefined)return openChat(s.chats[0]?.id||'');if(cur&&!s.chat)return openChat('');list(s);const had=AGENTS;setAgents(Object.keys(s.agents));setColours(s.colours);if(had!=AGENTS){paint();last=inOrder(last);if(!count)count=-1}
+if(cur===undefined)return openChat(s.chats[0]?.id||'');if(cur&&!s.chat){if(cur!=dropping)return chatGone();timer=setTimeout(tick,200);return}list(s);const had=AGENTS;setAgents(Object.keys(s.agents));setColours(s.colours);if(had!=AGENTS){paint();last=inOrder(last);if(!count)count=-1}
 const told=$('#error').textContent;if(offline||/ still answering\. Wait/.test(told)&&!Object.keys(s.agents).some(n=>told.includes(n)&&s.agents[n].state!='idle')){offline=false;$('#error').textContent=notSure()}
 const L=$('#log'),end=L.scrollHeight-L.scrollTop-L.clientHeight<90
 // For a screen reader: who wrote something new, not the whole text. Nothing when a chat opens
