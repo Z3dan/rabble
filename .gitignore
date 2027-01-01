@@ -8,3 +8,4 @@ logins.json
 rabble.log
 __pycache__/
 *.part
+data/
